@@ -8,7 +8,7 @@ async function authorizedRequest(path: string, init: RequestInit) {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
 
-  if (!apiUrl) {
+  if (apiUrl === undefined) {
     throw new Error('Missing EXPO_PUBLIC_API_URL.');
   }
 

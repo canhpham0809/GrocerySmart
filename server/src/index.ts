@@ -121,6 +121,11 @@ app.get('/health', (_request, response) => response.json({ ok: true }));
 app.post('/api/scans', upload.single('image'), async (request, response, next) => {
   try {
     const startedAt = performance.now();
+    console.info('scan.request.received', {
+      contentLength: request.headers['content-length'],
+      hasAuthorization: Boolean(request.headers.authorization),
+      hasImage: Boolean(request.file?.buffer),
+    });
     const shopId = z.string().uuid().parse(request.body.shopId);
     const user = await requireUser(request.headers.authorization);
     await requireMembership(shopId, user.id);
