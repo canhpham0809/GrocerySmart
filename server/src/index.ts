@@ -2,6 +2,8 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { randomUUID } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { config } from './config.js';
 import { createItemPreview, cropCenteredProduct, prepareScanImage } from './images.js';
@@ -14,6 +16,7 @@ import {
 } from './visual.js';
 
 const app = express();
+const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../mobile/dist');
 const upload = multer({
   limits: {
     fileSize: 8 * 1024 * 1024,
@@ -283,6 +286,8 @@ app.post('/api/scans/:scanId/products', async (request, response, next) => {
     next(error);
   }
 });
+
+app.use(express.static(webRoot));
 
 app.use((error: Error & { status?: number }, _request: Request, response: Response, _next: NextFunction) => {
   console.error(error);

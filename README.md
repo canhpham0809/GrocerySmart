@@ -80,6 +80,8 @@ Use a Docker Space for the `server/` API. This repository includes a root `Docke
 4. Add these runtime variables:
    - `SUPABASE_URL`
    - `PORT=4000`
+   - `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` if the web frontend should use a Supabase publishable key different from the MVP default baked into the Docker build.
+   - `EXPO_PUBLIC_SUPABASE_URL` if the web frontend should use a Supabase URL different from `SUPABASE_URL`.
 5. Add these optional runtime variables if you want values different from defaults:
    - `SUPABASE_STORAGE_BUCKET=product-images`
    - `GEMINI_VISION_MODEL=gemini-2.5-flash-lite`
@@ -89,7 +91,7 @@ Use a Docker Space for the `server/` API. This repository includes a root `Docke
    - `SCAN_MATCH_THRESHOLD=0.45`
    - `HIGH_CONFIDENCE_THRESHOLD=0.9`
 6. Wait for the Space build to finish, then test `/health` on the public Space URL.
-7. Build the mobile app with `EXPO_PUBLIC_API_URL` set to the Space URL so scans call the hosted API instead of a development machine.
+7. Build the native mobile app with `EXPO_PUBLIC_API_URL` set to the Space URL so scans call the hosted API instead of a development machine. The Docker Space also exports and serves the web frontend from `/`; its web scan API requests use the same Space origin when `EXPO_PUBLIC_API_URL` is not set at Docker build time.
 
 Keep the Space public or otherwise reachable by the installed mobile app. A free Space may sleep when unused, so the first scan after idle time can be slower while the API and visual model warm up.
 

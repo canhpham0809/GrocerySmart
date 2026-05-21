@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { Platform } from 'react-native';
 import type { NewProductFromScan, ScanResponse } from '../types';
 
-const apiUrl = process.env.EXPO_PUBLIC_API_URL;
+const apiUrl = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'web' ? '' : undefined);
 
 async function authorizedRequest(path: string, init: RequestInit) {
   const { data } = await supabase.auth.getSession();
