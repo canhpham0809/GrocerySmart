@@ -288,6 +288,7 @@ function CameraScreen({
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [busy, setBusy] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
   const [capturedUri, setCapturedUri] = useState<string>();
   const [searchProgress, setSearchProgress] = useState(0);
   const [torch, setTorch] = useState(false);
@@ -313,7 +314,8 @@ function CameraScreen({
   }, [busy, capturedUri]);
 
   async function capture() {
-    if (!cameraRef.current) {
+    if (!cameraRef.current || !cameraReady) {
+      Alert.alert('Camera chua san sang', 'Doi camera mo xong roi chup lai.');
       return;
     }
 
@@ -322,10 +324,13 @@ function CameraScreen({
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.45 });
       if (photo?.uri) {
+        setCameraReady(false);
         setCapturedUri(photo.uri);
         await onScan(photo.uri);
         setSearchProgress(100);
       }
+    } catch (error) {
+      Alert.alert('Khong chup duoc anh', (error as Error).message);
     } finally {
       setBusy(false);
       setCapturedUri(undefined);
@@ -352,7 +357,13 @@ function CameraScreen({
       {capturedUri ? (
         <Image source={{ uri: capturedUri }} style={styles.capturedPhoto} />
       ) : (
-        <CameraView enableTorch={torch} ref={cameraRef} style={styles.camera} />
+        <CameraView
+          enableTorch={torch}
+          onCameraReady={() => setCameraReady(true)}
+          onMountError={(event) => Alert.alert('Khong mo duoc camera', event.message)}
+          ref={cameraRef}
+          style={styles.camera}
+        />
       )}
       <View style={styles.cameraOverlay}>
         {busy && capturedUri ? (
@@ -366,7 +377,7 @@ function CameraScreen({
         {!capturedUri ? <Text style={styles.cameraHint}>Đưa sản phẩm vào giữa khung hình</Text> : <View />}
         <View style={styles.cameraActions}>
           <IconButton accessibilityLabel="Quay lại" disabled={busy} icon="arrow-back" onPress={onBack} />
-          <Pressable disabled={busy} onPress={capture} style={styles.shutter}>
+          <Pressable disabled={busy || !cameraReady} onPress={capture} style={[styles.shutter, !cameraReady && styles.disabled]}>
             {busy ? <ActivityIndicator color="#fff" /> : <View style={styles.shutterCore} />}
           </Pressable>
           <IconButton
