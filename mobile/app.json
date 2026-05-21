@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "GrocerySmart",
+    "slug": "grocery-smart",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Cho phép GrocerySmart chụp ảnh sản phẩm để tra giá."
+        }
+      ],
+      "expo-sqlite"
+    ],
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    }
+  }
+}

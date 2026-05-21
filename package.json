@@ -1,0 +1,13 @@
+{
+  "name": "grocery-smart",
+  "private": true,
+  "workspaces": [
+    "mobile",
+    "server"
+  ],
+  "scripts": {
+    "dev:mobile": "npm run start --workspace mobile",
+    "dev:server": "npm run dev --workspace server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}
