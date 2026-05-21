@@ -1,3 +1,11 @@
+---
+title: GrocerySmart Scan API
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 4000
+---
+
 # GrocerySmart
 
 MVP mobile app for the concept in `concept_visual_product_lookup.md`:
@@ -59,6 +67,31 @@ npm run dev:server
 ```powershell
 npm run dev:mobile
 ```
+
+## Deploy scan API to Hugging Face Spaces
+
+Use a Docker Space for the `server/` API. This repository includes a root `Dockerfile`, and the README metadata exposes the Express port as `4000`.
+
+1. Create a new Hugging Face Space and choose `Docker` as the SDK.
+2. Push this repository to the Space git repository.
+3. In the Space `Settings`, add these runtime secrets:
+   - `SUPABASE_SECRET_KEY`
+   - `GEMINI_API_KEY`
+4. Add these runtime variables:
+   - `SUPABASE_URL`
+   - `PORT=4000`
+5. Add these optional runtime variables if you want values different from defaults:
+   - `SUPABASE_STORAGE_BUCKET=product-images`
+   - `GEMINI_VISION_MODEL=gemini-2.5-flash-lite`
+   - `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`
+   - `GEMINI_EMBEDDING_DIMENSIONS=768`
+   - `SCAN_MATCH_COUNT=5`
+   - `SCAN_MATCH_THRESHOLD=0.45`
+   - `HIGH_CONFIDENCE_THRESHOLD=0.9`
+6. Wait for the Space build to finish, then test `/health` on the public Space URL.
+7. Build the mobile app with `EXPO_PUBLIC_API_URL` set to the Space URL so scans call the hosted API instead of a development machine.
+
+Keep the Space public or otherwise reachable by the installed mobile app. A free Space may sleep when unused, so the first scan after idle time can be slower while the API and visual model warm up.
 
 ## MVP flow
 
