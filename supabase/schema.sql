@@ -38,6 +38,16 @@ create table if not exists public.products (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists public.product_categories (
+  id uuid primary key default gen_random_uuid(),
+  shop_id uuid not null references public.shops(id) on delete cascade,
+  name text not null check (char_length(trim(name)) between 1 and 120),
+  display_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (shop_id, name)
+);
+
 create table if not exists public.product_images (
   id uuid primary key default gen_random_uuid(),
   product_id uuid not null references public.products(id) on delete cascade,
@@ -87,8 +97,21 @@ create table if not exists public.price_history (
   changed_at timestamptz not null default now()
 );
 
+create table if not exists public.product_price_variants (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  shop_id uuid not null references public.shops(id) on delete cascade,
+  label text not null check (char_length(trim(label)) between 1 and 80),
+  selling_price numeric(12, 2) not null check (selling_price >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (product_id, label)
+);
+
 create index if not exists product_embeddings_shop_idx on public.product_embeddings (shop_id);
 create index if not exists products_shop_name_idx on public.products (shop_id, name);
+create index if not exists product_categories_shop_order_idx on public.product_categories (shop_id, display_order, name);
+create index if not exists product_price_variants_product_idx on public.product_price_variants (product_id, created_at);
 create index if not exists product_embeddings_vector_idx
   on public.product_embeddings using hnsw (embedding vector_cosine_ops);
 
@@ -160,6 +183,16 @@ begin
   returning id into next_shop_id;
   insert into public.shop_members (shop_id, user_id, role)
   values (next_shop_id, auth.uid(), 'owner');
+  insert into public.product_categories (shop_id, name, display_order)
+  values
+    (next_shop_id, 'Đồ uống', 10),
+    (next_shop_id, 'Bánh kẹo', 20),
+    (next_shop_id, 'Mì, cháo, phở', 30),
+    (next_shop_id, 'Gia vị', 40),
+    (next_shop_id, 'Sữa và dinh dưỡng', 50),
+    (next_shop_id, 'Đồ dùng gia đình', 60),
+    (next_shop_id, 'Chăm sóc cá nhân', 70),
+    (next_shop_id, 'Khác', 80);
   return next_shop_id;
 end;
 $$;
@@ -238,10 +271,12 @@ alter table public.profiles enable row level security;
 alter table public.shops enable row level security;
 alter table public.shop_members enable row level security;
 alter table public.products enable row level security;
+alter table public.product_categories enable row level security;
 alter table public.product_images enable row level security;
 alter table public.product_embeddings enable row level security;
 alter table public.scan_events enable row level security;
 alter table public.price_history enable row level security;
+alter table public.product_price_variants enable row level security;
 
 create policy "profile self read" on public.profiles for select using (id = auth.uid());
 create policy "profile self update" on public.profiles for update using (id = auth.uid());
@@ -251,13 +286,42 @@ create policy "members read products" on public.products for select using (publi
 create policy "owners create products" on public.products for insert with check (public.is_shop_owner(shop_id));
 create policy "owners update products" on public.products for update using (public.is_shop_owner(shop_id));
 create policy "owners delete products" on public.products for delete using (public.is_shop_owner(shop_id));
+create policy "members read product categories" on public.product_categories for select using (public.is_shop_member(shop_id));
+create policy "owners create product categories" on public.product_categories for insert with check (public.is_shop_owner(shop_id));
+create policy "owners update product categories" on public.product_categories for update using (public.is_shop_owner(shop_id));
+create policy "owners delete product categories" on public.product_categories for delete using (public.is_shop_owner(shop_id));
 create policy "members read product images" on public.product_images for select using (public.is_shop_member(shop_id));
 create policy "members read price history" on public.price_history for select using (public.is_shop_member(shop_id));
+create policy "members read product price variants" on public.product_price_variants for select using (public.is_shop_member(shop_id));
+create policy "owners create product price variants" on public.product_price_variants for insert with check (public.is_shop_owner(shop_id));
+create policy "owners update product price variants" on public.product_price_variants for update using (public.is_shop_owner(shop_id));
+create policy "owners delete product price variants" on public.product_price_variants for delete using (public.is_shop_owner(shop_id));
 create policy "members read scan events" on public.scan_events for select using (public.is_shop_member(shop_id));
 
 grant execute on function public.create_shop(text) to authenticated;
 grant execute on function public.update_product_price(uuid, numeric) to authenticated;
 revoke execute on function public.match_product_embeddings(uuid, vector, float, int) from anon;
+grant select, insert, update, delete on table public.product_categories to authenticated;
+grant select, insert, update, delete on table public.product_price_variants to authenticated;
+
+insert into public.product_categories (shop_id, name, display_order)
+select
+  shops.id,
+  defaults.name,
+  defaults.display_order
+from public.shops
+cross join (
+  values
+    ('Đồ uống', 10),
+    ('Bánh kẹo', 20),
+    ('Mì, cháo, phở', 30),
+    ('Gia vị', 40),
+    ('Sữa và dinh dưỡng', 50),
+    ('Đồ dùng gia đình', 60),
+    ('Chăm sóc cá nhân', 70),
+    ('Khác', 80)
+) as defaults(name, display_order)
+on conflict (shop_id, name) do nothing;
 
 insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)

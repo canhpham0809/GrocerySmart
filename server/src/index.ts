@@ -23,6 +23,16 @@ const upload = multer({
   },
   storage: multer.memoryStorage(),
 });
+const temporaryScanTtlMs = 15 * 60 * 1000;
+
+type TemporaryScanAssets = {
+  createdAt: number;
+  itemPreview: Buffer;
+  prepared: Buffer;
+  shopId: string;
+};
+
+const temporaryScanAssets = new Map<string, TemporaryScanAssets>();
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -32,7 +42,15 @@ const productInput = z.object({
   category: z.string().trim().max(160).optional(),
   name: z.string().trim().min(1).max(240),
   note: z.string().trim().max(500).optional(),
+  priceVariants: z.array(z.object({
+    label: z.string().trim().min(1).max(80),
+    sellingPrice: z.number().finite().min(0),
+  })).max(8).default([]),
   sellingPrice: z.number().finite().min(0),
+});
+
+const productUpdateInput = productInput.extend({
+  scanId: z.string().uuid().optional(),
 });
 
 async function uploadImage(shopId: string, group: string, content: Buffer, extension = 'jpg') {
@@ -48,6 +66,59 @@ async function uploadImage(shopId: string, group: string, content: Buffer, exten
   }
 
   return admin.storage.from(config.SUPABASE_STORAGE_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+function storedObjectPath(url: string | null) {
+  if (!url) {
+    return undefined;
+  }
+
+  const marker = `/storage/v1/object/public/${config.SUPABASE_STORAGE_BUCKET}/`;
+  const markerIndex = new URL(url).pathname.indexOf(marker);
+  if (markerIndex < 0) {
+    return undefined;
+  }
+
+  return decodeURIComponent(new URL(url).pathname.slice(markerIndex + marker.length));
+}
+
+async function removeStoredImages(urls: Array<string | null>) {
+  const paths = urls
+    .map(storedObjectPath)
+    .filter((path): path is string => Boolean(path));
+
+  if (!paths.length) {
+    return;
+  }
+
+  const { error } = await admin.storage.from(config.SUPABASE_STORAGE_BUCKET).remove(paths);
+  if (error) {
+    throw error;
+  }
+}
+
+function pruneTemporaryScanAssets() {
+  const expiresBefore = Date.now() - temporaryScanTtlMs;
+
+  for (const [scanId, assets] of temporaryScanAssets) {
+    if (assets.createdAt < expiresBefore) {
+      temporaryScanAssets.delete(scanId);
+    }
+  }
+}
+
+function getTemporaryScanAssets(scanId: string, shopId: string) {
+  pruneTemporaryScanAssets();
+  const assets = temporaryScanAssets.get(scanId);
+
+  if (!assets || assets.shopId !== shopId) {
+    throw Object.assign(
+      new Error('Ảnh quét tạm đã hết hạn. Hãy quét lại để xác nhận hoặc tạo sản phẩm.'),
+      { status: 410 },
+    );
+  }
+
+  return assets;
 }
 
 async function getScanOrThrow(scanId: string, shopId: string) {
@@ -67,19 +138,70 @@ async function getScanOrThrow(scanId: string, shopId: string) {
   return data;
 }
 
+async function keepFirstAndLatestReferences(productId: string) {
+  const { data, error } = await admin
+    .from('product_embeddings')
+    .select('id, created_at, product_image_id')
+    .eq('product_id', productId)
+    .eq('model_name', VISUAL_MODEL_NAME)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    throw error;
+  }
+
+  const staleReferences = (data ?? []).slice(1, -1);
+  const staleImageIds = staleReferences
+    .map((reference) => reference.product_image_id)
+    .filter((imageId): imageId is string => Boolean(imageId));
+  if (!staleReferences.length) {
+    return;
+  }
+
+  if (staleImageIds.length) {
+    const { data: staleImages, error: staleImageError } = await admin
+      .from('product_images')
+      .select('cropped_image_url, original_image_url')
+      .in('id', staleImageIds);
+
+    if (staleImageError) {
+      throw staleImageError;
+    }
+
+    await removeStoredImages(
+      (staleImages ?? []).flatMap((image) => [image.cropped_image_url, image.original_image_url]),
+    );
+  }
+
+  const deleteRequest = staleImageIds.length
+    ? admin.from('product_images').delete().in('id', staleImageIds)
+    : admin.from('product_embeddings').delete().in('id', staleReferences.map((reference) => reference.id));
+  const { error: deleteError } = await deleteRequest;
+
+  if (deleteError) {
+    throw deleteError;
+  }
+}
+
 async function storeReference(input: {
   createdBy: string;
   productId: string;
   scan: Record<string, unknown>;
   shopId: string;
 }) {
+  const scanId = z.string().uuid().parse(input.scan.id);
+  const assets = getTemporaryScanAssets(scanId, input.shopId);
+  const [originalImageUrl, croppedImageUrl] = await Promise.all([
+    uploadImage(input.shopId, 'references/original', assets.prepared),
+    uploadImage(input.shopId, 'references/cropped', assets.itemPreview),
+  ]);
   const { data: image, error: imageError } = await admin
     .from('product_images')
     .insert({
       created_by: input.createdBy,
-      cropped_image_url: input.scan.cropped_image_url,
+      cropped_image_url: croppedImageUrl,
       is_verified: true,
-      original_image_url: input.scan.original_image_url,
+      original_image_url: originalImageUrl,
       product_id: input.productId,
       quality_score: input.scan.quality_score,
       shop_id: input.shopId,
@@ -92,14 +214,7 @@ async function storeReference(input: {
     throw imageError;
   }
 
-  if (!input.scan.cropped_image_url) {
-    throw new Error('The confirmed scan has no product image.');
-  }
-  const imageResponse = await fetch(String(input.scan.cropped_image_url));
-  if (!imageResponse.ok) {
-    throw new Error('Could not read confirmed scan image.');
-  }
-  const embedding = await embedVisualImage(Buffer.from(await imageResponse.arrayBuffer()));
+  const embedding = await embedVisualImage(assets.itemPreview);
   const { error: embeddingError } = await admin.from('product_embeddings').insert({
     embedding,
     model_name: VISUAL_MODEL_NAME,
@@ -113,10 +228,244 @@ async function storeReference(input: {
     throw embeddingError;
   }
 
-  return image.id;
+  await keepFirstAndLatestReferences(input.productId);
+
+  return {
+    croppedImageUrl,
+    imageId: image.id,
+    originalImageUrl,
+  };
 }
 
 app.get('/health', (_request, response) => response.json({ ok: true }));
+
+app.get('/api/products/:productId/references', async (request, response, next) => {
+  try {
+    const productId = z.string().uuid().parse(request.params.productId);
+    const user = await requireUser(request.headers.authorization);
+    const { data: product, error: productError } = await admin
+      .from('products')
+      .select('id, shop_id')
+      .eq('id', productId)
+      .maybeSingle();
+
+    if (productError) {
+      throw productError;
+    }
+    if (!product) {
+      throw Object.assign(new Error('Product not found.'), { status: 404 });
+    }
+
+    await requireMembership(product.shop_id, user.id);
+    await keepFirstAndLatestReferences(product.id);
+    const { data, error } = await admin
+      .from('product_embeddings')
+      .select('id, created_at, product_images(cropped_image_url, original_image_url)')
+      .eq('product_id', product.id)
+      .eq('shop_id', product.shop_id)
+      .eq('model_name', VISUAL_MODEL_NAME)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      throw error;
+    }
+
+    response.json({
+      references: (data ?? []).map((reference) => {
+        const image = Array.isArray(reference.product_images)
+          ? reference.product_images[0]
+          : reference.product_images;
+
+        return {
+          createdAt: reference.created_at,
+          id: reference.id,
+          imageUrl: image?.cropped_image_url ?? image?.original_image_url ?? null,
+        };
+      }),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/products/:productId', async (request, response, next) => {
+  try {
+    const productId = z.string().uuid().parse(request.params.productId);
+    const input = productUpdateInput.parse(request.body);
+    const user = await requireUser(request.headers.authorization);
+    const { data: product, error: productError } = await admin
+      .from('products')
+      .select('id, shop_id, selling_price, main_image_url')
+      .eq('id', productId)
+      .maybeSingle();
+    if (productError) {
+      throw productError;
+    }
+    if (!product) {
+      throw Object.assign(new Error('Product not found.'), { status: 404 });
+    }
+
+    const role = await requireMembership(product.shop_id, user.id);
+    if (role !== 'owner') {
+      throw Object.assign(new Error('Only the shop owner can update products.'), { status: 403 });
+    }
+
+    const { error: updateError } = await admin
+      .from('products')
+      .update({
+        category: input.category,
+        name: input.name,
+        selling_price: input.sellingPrice,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', product.id);
+    if (updateError) {
+      throw updateError;
+    }
+
+    if (Number(product.selling_price) !== input.sellingPrice) {
+      const { error: historyError } = await admin.from('price_history').insert({
+        changed_by: user.id,
+        new_price: input.sellingPrice,
+        old_price: product.selling_price,
+        product_id: product.id,
+        shop_id: product.shop_id,
+      });
+      if (historyError) {
+        throw historyError;
+      }
+    }
+
+    const { error: clearVariantError } = await admin
+      .from('product_price_variants')
+      .delete()
+      .eq('product_id', product.id);
+    if (clearVariantError) {
+      throw clearVariantError;
+    }
+    if (input.priceVariants.length) {
+      const { error: variantError } = await admin.from('product_price_variants').insert(
+        input.priceVariants.map((variant) => ({
+          label: variant.label,
+          product_id: product.id,
+          selling_price: variant.sellingPrice,
+          shop_id: product.shop_id,
+        })),
+      );
+      if (variantError) {
+        throw variantError;
+      }
+    }
+
+    if (input.scanId) {
+      const scan = await getScanOrThrow(input.scanId, product.shop_id);
+      const reference = await storeReference({
+        createdBy: user.id,
+        productId: product.id,
+        scan,
+        shopId: product.shop_id,
+      });
+      const { error: imageError } = await admin
+        .from('products')
+        .update({ main_image_url: product.main_image_url ?? reference.croppedImageUrl })
+        .eq('id', product.id);
+      if (imageError) {
+        throw imageError;
+      }
+      temporaryScanAssets.delete(input.scanId);
+    }
+
+    response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/products/:productId', async (request, response, next) => {
+  try {
+    const productId = z.string().uuid().parse(request.params.productId);
+    const user = await requireUser(request.headers.authorization);
+    const { data: product, error: productError } = await admin
+      .from('products')
+      .select('id, shop_id, main_image_url')
+      .eq('id', productId)
+      .maybeSingle();
+    if (productError) {
+      throw productError;
+    }
+    if (!product) {
+      throw Object.assign(new Error('Product not found.'), { status: 404 });
+    }
+
+    const role = await requireMembership(product.shop_id, user.id);
+    if (role !== 'owner') {
+      throw Object.assign(new Error('Only the shop owner can delete products.'), { status: 403 });
+    }
+
+    const [{ data: images, error: imageLookupError }, { data: scans, error: scanLookupError }] = await Promise.all([
+      admin
+        .from('product_images')
+        .select('cropped_image_url, original_image_url')
+        .eq('product_id', product.id),
+      admin
+        .from('scan_events')
+        .select('cropped_image_url, original_image_url')
+        .eq('selected_product_id', product.id),
+    ]);
+    if (imageLookupError) {
+      throw imageLookupError;
+    }
+    if (scanLookupError) {
+      throw scanLookupError;
+    }
+    await removeStoredImages([
+      product.main_image_url,
+      ...(images ?? []).flatMap((image) => [image.cropped_image_url, image.original_image_url]),
+      ...(scans ?? []).flatMap((scan) => [scan.cropped_image_url, scan.original_image_url]),
+    ]);
+
+    const { error: scanDeleteError } = await admin
+      .from('scan_events')
+      .delete()
+      .eq('selected_product_id', product.id);
+    if (scanDeleteError) {
+      throw scanDeleteError;
+    }
+    const { error: deleteError } = await admin.from('products').delete().eq('id', product.id);
+    if (deleteError) {
+      throw deleteError;
+    }
+
+    response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/scans/:scanId/preview', async (request, response, next) => {
+  try {
+    const scanId = z.string().uuid().parse(request.params.scanId);
+    const user = await requireUser(request.headers.authorization);
+    const { data: scan, error } = await admin
+      .from('scan_events')
+      .select('id, shop_id')
+      .eq('id', scanId)
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+    if (!scan) {
+      throw Object.assign(new Error('Scan event not found.'), { status: 404 });
+    }
+
+    await requireMembership(scan.shop_id, user.id);
+    const assets = getTemporaryScanAssets(scan.id, scan.shop_id);
+    response.type('image/jpeg').send(assets.itemPreview);
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post('/api/scans', upload.single('image'), async (request, response, next) => {
   try {
@@ -139,19 +488,13 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
     const croppedAt = performance.now();
     const itemPreview = await createItemPreview(cropped);
     const previewAt = performance.now();
-    const [originalImageUrl, croppedImageUrl, embedding] = await Promise.all([
-      uploadImage(shopId, 'scans/original', prepared),
-      uploadImage(shopId, 'scans/cropped', itemPreview),
-      embedVisualImage(itemPreview),
-    ]);
-    const assetsAt = performance.now();
+    const embedding = await embedVisualImage(itemPreview);
+    const embeddingAt = performance.now();
 
     const { data: scan, error: scanError } = await admin
       .from('scan_events')
       .insert({
         bounding_box: [50, 50, 950, 950],
-        cropped_image_url: croppedImageUrl,
-        original_image_url: originalImageUrl,
         quality_score: 1,
         result_status: 'matched',
         shop_id: shopId,
@@ -162,6 +505,13 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
     if (scanError) {
       throw scanError;
     }
+    temporaryScanAssets.set(scan.id, {
+      createdAt: Date.now(),
+      itemPreview,
+      prepared,
+      shopId,
+    });
+    pruneTemporaryScanAssets();
 
     const results = await findVisualMatches(
       shopId,
@@ -180,13 +530,11 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
       },
       matchLevel:
         best >= config.HIGH_CONFIDENCE_THRESHOLD ? 'high' : best >= config.SCAN_MATCH_THRESHOLD ? 'medium' : 'low',
-      croppedImageUrl,
-      originalImageUrl,
       results,
       scanId: scan.id,
     });
     console.info('scan.completed', {
-      assetsAndEmbeddingMs: Math.round(assetsAt - previewAt),
+      embeddingMs: Math.round(embeddingAt - previewAt),
       cropMs: Math.round(croppedAt - preparedAt),
       visualLookupMs: Math.round(finishedAt - previewAt),
       prepareMs: Math.round(preparedAt - startedAt),
@@ -218,6 +566,7 @@ app.post('/api/scans/:scanId/confirm', async (request, response, next) => {
     await requireMembership(product.shop_id, user.id);
     const scan = await getScanOrThrow(scanId, product.shop_id);
     await storeReference({ createdBy: user.id, productId, scan, shopId: product.shop_id });
+    temporaryScanAssets.delete(scanId);
     const { error } = await admin
       .from('scan_events')
       .update({ result_status: 'confirmed', selected_product_id: productId })
@@ -260,7 +609,6 @@ app.post('/api/scans/:scanId/products', async (request, response, next) => {
         brand: input.brand,
         category: input.category,
         created_by: user.id,
-        main_image_url: scanBase.cropped_image_url,
         name: input.name,
         note: input.note,
         selling_price: input.sellingPrice,
@@ -272,12 +620,34 @@ app.post('/api/scans/:scanId/products', async (request, response, next) => {
       throw productError;
     }
 
-    await storeReference({
+    if (input.priceVariants.length) {
+      const { error: variantError } = await admin.from('product_price_variants').insert(
+        input.priceVariants.map((variant) => ({
+          label: variant.label,
+          product_id: product.id,
+          selling_price: variant.sellingPrice,
+          shop_id: product.shop_id,
+        })),
+      );
+      if (variantError) {
+        throw variantError;
+      }
+    }
+
+    const reference = await storeReference({
       createdBy: user.id,
       productId: product.id,
       scan: scanBase,
       shopId: product.shop_id,
     });
+    const { error: productImageError } = await admin
+      .from('products')
+      .update({ main_image_url: reference.croppedImageUrl })
+      .eq('id', product.id);
+    if (productImageError) {
+      throw productImageError;
+    }
+    temporaryScanAssets.delete(scanId);
     const { error: updateError } = await admin
       .from('scan_events')
       .update({ result_status: 'created_new', selected_product_id: product.id })

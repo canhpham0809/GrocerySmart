@@ -34,6 +34,13 @@ type VisualEmbeddingRow = {
     | null;
 };
 
+type PriceVariantRow = {
+  id: string;
+  label: string;
+  product_id: string;
+  selling_price: number | string;
+};
+
 let visualExtractor: Promise<unknown> | undefined;
 
 function normalize(values: number[]) {
@@ -144,7 +151,42 @@ export async function findVisualMatches(shopId: string, query: number[], matchCo
     }
   }
 
-  return [...bestByProduct.values()]
+  const matches = [...bestByProduct.values()]
     .sort((left, right) => right.similarity - left.similarity)
     .slice(0, matchCount);
+
+  if (!matches.length) {
+    return [];
+  }
+
+  const { data: variantRows, error: variantError } = await admin
+    .from('product_price_variants')
+    .select('id, product_id, label, selling_price')
+    .in('product_id', matches.map((match) => match.productId))
+    .order('created_at', { ascending: true });
+
+  if (variantError) {
+    console.warn('Could not read product price variants.', variantError.message);
+    return matches.map((match) => ({ ...match, priceVariants: [] }));
+  }
+
+  const variantsByProduct = new Map<string, Array<{
+    id: string;
+    label: string;
+    sellingPrice: number;
+  }>>();
+  for (const variant of (variantRows ?? []) as PriceVariantRow[]) {
+    const variants = variantsByProduct.get(variant.product_id) ?? [];
+    variants.push({
+      id: variant.id,
+      label: variant.label,
+      sellingPrice: Number(variant.selling_price),
+    });
+    variantsByProduct.set(variant.product_id, variants);
+  }
+
+  return matches.map((match) => ({
+    ...match,
+    priceVariants: variantsByProduct.get(match.productId) ?? [],
+  }));
 }

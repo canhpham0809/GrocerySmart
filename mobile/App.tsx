@@ -1,8 +1,16 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+  Inter_700Bold,
+  Inter_800ExtraBold,
+} from '@expo-google-fonts/inter';
+import { useFonts } from 'expo-font';
 import type { Session } from '@supabase/supabase-js';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,6 +18,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -18,11 +27,34 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { confirmScan, createProductFromScan, scanProduct } from './src/lib/api';
+import { confirmScan, createProductFromScan, deleteProduct, getProductReferences, getScanPreviewUri, scanProduct, updateProduct } from './src/lib/api';
 import { supabase } from './src/lib/supabase';
-import type { Product, ScanCandidate, ScanResponse, Shop, ShopRole } from './src/types';
+import type { PriceVariant, Product, ProductCategory, ProductReference, ScanCandidate, ScanResponse, Shop, ShopRole } from './src/types';
 
-type ViewName = 'home' | 'camera' | 'products' | 'create' | 'scan-results' | 'price';
+type ViewName = 'home' | 'camera' | 'products' | 'categories' | 'create' | 'scan-results' | 'price';
+type CameraPurpose = 'lookup' | 'product-create' | 'product-supplement';
+const productPageSize = 20;
+
+const palette = {
+  accent: '#b84e1c',
+  border: '#d4dde3',
+  canvas: '#f2f5f6',
+  canvasStrong: '#e8eef1',
+  ink: '#15202b',
+  inkSoft: '#526170',
+  primary: '#0f6a5b',
+  primaryDark: '#0b4f45',
+  primarySoft: '#dcefe9',
+  white: '#ffffff',
+};
+
+const font = {
+  bold: 'Inter_700Bold',
+  extraBold: 'Inter_800ExtraBold',
+  medium: 'Inter_500Medium',
+  regular: 'Inter_400Regular',
+  semiBold: 'Inter_600SemiBold',
+};
 
 const formatPrice = (value: number) =>
   new Intl.NumberFormat('vi-VN', {
@@ -47,9 +79,11 @@ function Button({
   tone = 'primary',
   disabled = false,
   compact = false,
+  icon,
 }: {
   compact?: boolean;
   disabled?: boolean;
+  icon?: keyof typeof Ionicons.glyphMap;
   label: string;
   onPress: () => void;
   tone?: 'primary' | 'quiet' | 'danger';
@@ -67,6 +101,13 @@ function Button({
         pressed && !disabled && styles.pressed,
       ]}
     >
+      {icon ? (
+        <Ionicons
+          color={tone === 'quiet' ? palette.primaryDark : palette.white}
+          name={icon}
+          size={compact ? 18 : 20}
+        />
+      ) : null}
       <Text style={[styles.buttonText, tone === 'quiet' && styles.quietText]}>{label}</Text>
     </Pressable>
   );
@@ -91,7 +132,7 @@ function IconButton({
       onPress={onPress}
       style={({ pressed }) => [styles.iconButton, disabled && styles.disabled, pressed && !disabled && styles.pressed]}
     >
-      <Ionicons color="#1d3931" name={icon} size={24} />
+      <Ionicons color={palette.primaryDark} name={icon} size={22} />
     </Pressable>
   );
 }
@@ -125,11 +166,68 @@ function Field({
         multiline={multiline}
         onChangeText={onChangeText}
         placeholder={placeholder}
+        placeholderTextColor="#738191"
         secureTextEntry={secureTextEntry}
         style={[styles.input, multiline && styles.inputMultiline]}
         value={value}
       />
       {helper ? <Text style={styles.fieldHelper}>{helper}</Text> : null}
+    </View>
+  );
+}
+
+function CategorySelect({
+  categories,
+  onChange,
+  value,
+}: {
+  categories: ProductCategory[];
+  onChange: (category: string) => void;
+  value: string;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>Danh mục</Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setOpen((current) => !current)}
+        style={({ pressed }) => [styles.selectField, pressed && styles.pressed]}
+      >
+        <Text numberOfLines={1} style={[styles.selectText, !value && styles.selectPlaceholder]}>
+          {value || 'Chọn danh mục'}
+        </Text>
+        <Ionicons color={palette.inkSoft} name={open ? 'chevron-up' : 'chevron-down'} size={18} />
+      </Pressable>
+      {open ? (
+        <View style={styles.selectMenu}>
+          <ScrollView
+            contentContainerStyle={styles.selectMenuContent}
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={categories.length > 5}
+            style={styles.selectMenuScroll}
+          >
+            {categories.length ? categories.map((item) => {
+              const selected = value === item.name;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => {
+                    onChange(item.name);
+                    setOpen(false);
+                  }}
+                  style={({ pressed }) => [styles.selectOption, selected && styles.selectOptionSelected, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.selectOptionText, selected && styles.categoryTextSelected]}>{item.name}</Text>
+                  {selected ? <Ionicons color={palette.primaryDark} name="checkmark" size={18} /> : null}
+                </Pressable>
+              );
+            }) : <Text style={styles.fieldHelper}>Chưa có danh mục cho cửa hàng này.</Text>}
+          </ScrollView>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -144,7 +242,10 @@ function MoneyField({
   value: string;
 }) {
   const amount = parseMoneyInput(value);
-  const quickAmounts = [10000, 20000, 50000, 100000];
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const quickAmounts = Number.isFinite(amount) && amount > 0
+    ? [...new Set([amount * 100, amount * 1000, amount * 10000])]
+    : [];
 
   return (
     <View style={styles.field}>
@@ -152,8 +253,12 @@ function MoneyField({
       <View style={styles.moneyInputShell}>
         <TextInput
           keyboardType="numeric"
-          onChangeText={(nextValue) => onChangeText(formatMoneyInput(nextValue))}
+          onChangeText={(nextValue) => {
+            setShowSuggestions(true);
+            onChangeText(formatMoneyInput(nextValue));
+          }}
           placeholder="0"
+          placeholderTextColor="#738191"
           style={[styles.input, styles.moneyInput]}
           value={value}
         />
@@ -162,19 +267,45 @@ function MoneyField({
       <Text style={styles.fieldHelper}>
         {Number.isFinite(amount) ? `Số tiền sẽ lưu: ${formatPrice(amount)}` : 'Nhập số tiền, ví dụ 25.000 đ.'}
       </Text>
-      <View style={styles.moneySuggestions}>
-        {quickAmounts.map((quickAmount) => (
-          <Pressable
-            accessibilityRole="button"
-            key={quickAmount}
-            onPress={() => onChangeText(formatMoneyInput(quickAmount))}
-            style={({ pressed }) => [styles.moneySuggestion, pressed && styles.pressed]}
-          >
-            <Text style={styles.moneySuggestionText}>{formatPrice(quickAmount)}</Text>
-          </Pressable>
-        ))}
-      </View>
+      {showSuggestions && quickAmounts.length ? (
+        <View style={styles.moneySuggestions}>
+          {quickAmounts.map((quickAmount) => (
+            <Pressable
+              accessibilityRole="button"
+              key={quickAmount}
+              onPress={() => {
+                setShowSuggestions(false);
+                onChangeText(formatMoneyInput(quickAmount));
+              }}
+              style={({ pressed }) => [styles.moneySuggestion, pressed && styles.pressed]}
+            >
+              <Text style={styles.moneySuggestionText}>{formatPrice(quickAmount)}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
+  );
+}
+
+function KeyboardSafeScrollView({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 74 : 0}
+      style={styles.keyboardArea}
+    >
+      <ScrollView
+        automaticallyAdjustKeyboardInsets
+        contentContainerStyle={[styles.page, styles.keyboardPage]}
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+      >
+        {children}
+      </ScrollView>
+      {footer}
+    </KeyboardAvoidingView>
   );
 }
 
@@ -191,19 +322,59 @@ function ProgressBar({ progress }: { progress: number }) {
   );
 }
 
-function ScreenToolbar({
-  onBack,
+function StatusPill({
+  label,
+  tone = 'neutral',
+}: {
+  label: string;
+  tone?: 'accent' | 'neutral' | 'primary';
+}) {
+  return (
+    <View style={[styles.statusPill, styles[`statusPill_${tone}`]]}>
+      <Text style={[styles.statusPillText, tone === 'accent' && styles.statusPillTextAccent]}>{label}</Text>
+    </View>
+  );
+}
+
+function ScreenLead({
+  eyebrow,
+  subtitle,
   title,
 }: {
-  onBack: () => void;
+  eyebrow?: string;
+  subtitle?: string;
   title: string;
 }) {
   return (
-    <View style={styles.screenToolbar}>
-      <IconButton accessibilityLabel="Quay lại" icon="arrow-back" onPress={onBack} />
-      <Text numberOfLines={1} style={styles.screenToolbarTitle}>{title}</Text>
-      <View style={styles.toolbarSpacer} />
+    <View style={styles.screenLead}>
+      {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
+      <Text style={styles.title}>{title}</Text>
+      {subtitle ? <Text style={styles.leadText}>{subtitle}</Text> : null}
     </View>
+  );
+}
+
+function OperationModal({
+  message,
+  phase,
+}: {
+  message: string;
+  phase: 'loading' | 'success';
+}) {
+  return (
+    <Modal animationType="fade" transparent visible>
+      <View style={styles.operationBackdrop}>
+        <View style={styles.operationModal}>
+          {phase === 'loading' ? (
+            <ActivityIndicator color={palette.primary} size="large" />
+          ) : (
+            <Ionicons color={palette.primary} name="checkmark-circle" size={40} />
+          )}
+          <Text style={styles.operationTitle}>{phase === 'loading' ? 'Đang xử lý' : 'Thành công'}</Text>
+          <Text style={styles.operationMessage}>{message}</Text>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -232,14 +403,18 @@ function AuthScreen() {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.auth}>
-      <Text style={styles.brand}>GrocerySmart</Text>
-      <Text style={styles.authTitle}>Tra giá từ ảnh sản phẩm</Text>
-      <Field keyboardType="email-address" label="Email" onChangeText={setEmail} placeholder="ban@cuahang.vn" value={email} />
-      <Field label="Mật khẩu" onChangeText={setPassword} placeholder="Nhập mật khẩu" secureTextEntry value={password} />
-      {loading ? <ActivityIndicator /> : null}
-      <View style={styles.formActions}>
-        <Button disabled={loading} label="Đăng nhập" onPress={() => submit('login')} />
-        <Button disabled={loading} label="Tạo tài khoản chủ tiệm" onPress={() => submit('signup')} tone="quiet" />
+      <View style={styles.authHeader}>
+        <Text style={styles.brand}>GrocerySmart</Text>
+        <Text style={styles.authTitle}>Quét sản phẩm, xem giá, cập nhật quầy hàng.</Text>
+      </View>
+      <View style={styles.authForm}>
+        <Field keyboardType="email-address" label="Email" onChangeText={setEmail} placeholder="ban@cuahang.vn" value={email} />
+        <Field label="Mật khẩu" onChangeText={setPassword} placeholder="Nhập mật khẩu" secureTextEntry value={password} />
+        {loading ? <ActivityIndicator color={palette.primary} /> : null}
+        <View style={styles.formActions}>
+          <Button disabled={loading} icon="log-in-outline" label="Đăng nhập" onPress={() => submit('login')} />
+          <Button disabled={loading} label="Tạo tài khoản chủ tiệm" onPress={() => submit('signup')} tone="quiet" />
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -269,10 +444,14 @@ function ShopSetup({ onReady }: { onReady: () => Promise<void> }) {
 
   return (
     <View style={styles.page}>
-      <Text style={styles.title}>Tạo cửa hàng đầu tiên</Text>
+      <ScreenLead
+        eyebrow="Thiết lập"
+        subtitle="Tạo quầy hàng để lưu sản phẩm, giá bán và dữ liệu nhận diện ảnh."
+        title="Tạo cửa hàng đầu tiên"
+      />
       <Field label="Tên cửa hàng" onChangeText={setName} placeholder="Tạp hóa nhà mình" value={name} />
       <View style={styles.primaryAction}>
-        <Button disabled={loading} label="Tạo cửa hàng" onPress={createShop} />
+        <Button disabled={loading} icon="storefront-outline" label="Tạo cửa hàng" onPress={createShop} />
       </View>
     </View>
   );
@@ -345,9 +524,15 @@ function CameraScreen({
   if (!permission.granted) {
     return (
       <View style={styles.page}>
-        <Text style={styles.title}>Cần quyền camera</Text>
-        <Button label="Cho phép camera" onPress={requestPermission} />
-        <Button label="Quay lại" onPress={onBack} tone="quiet" />
+        <ScreenLead
+          eyebrow="Camera"
+          subtitle="GrocerySmart cần camera để chụp mặt sản phẩm và tra giá từ dữ liệu cửa hàng."
+          title="Cần quyền camera"
+        />
+        <View style={styles.formActions}>
+          <Button icon="camera-outline" label="Cho phép camera" onPress={requestPermission} />
+          <Button icon="arrow-back" label="Quay lại" onPress={onBack} tone="quiet" />
+        </View>
       </View>
     );
   }
@@ -374,7 +559,12 @@ function CameraScreen({
             <ProgressBar progress={searchProgress} />
           </View>
         ) : null}
-        {!capturedUri ? <Text style={styles.cameraHint}>Đưa sản phẩm vào giữa khung hình</Text> : <View />}
+        {!capturedUri ? (
+          <View style={styles.cameraHint}>
+            <Text style={styles.cameraHintTitle}>Đặt sản phẩm ở giữa khung</Text>
+            <Text style={styles.cameraHintText}>Giữ nhãn rõ, đủ sáng và hạn chế nền rối.</Text>
+          </View>
+        ) : <View />}
         <View style={styles.cameraActions}>
           <IconButton accessibilityLabel="Quay lại" disabled={busy} icon="arrow-back" onPress={onBack} />
           <Pressable disabled={busy || !cameraReady} onPress={capture} style={[styles.shutter, !cameraReady && styles.disabled]}>
@@ -394,40 +584,69 @@ function CameraScreen({
 
 function ProductForm({
   actionLabel,
+  actionRef,
+  categories,
   initial,
+  onBusyChange,
   onSubmit,
+  showAction = true,
 }: {
   actionLabel: string;
+  actionRef?: MutableRefObject<(() => void) | undefined>;
+  categories: ProductCategory[];
   initial?: Partial<Product>;
+  onBusyChange?: (busy: boolean) => void;
   onSubmit: (payload: {
-    brand?: string;
     category?: string;
     name: string;
-    note?: string;
+    priceVariants?: PriceVariant[];
     sellingPrice: number;
   }) => Promise<void>;
+  showAction?: boolean;
 }) {
   const [name, setName] = useState(initial?.name ?? '');
   const [price, setPrice] = useState(initial?.selling_price === undefined ? '' : formatMoneyInput(initial.selling_price));
   const [category, setCategory] = useState(initial?.category ?? '');
-  const [brand, setBrand] = useState(initial?.brand ?? '');
-  const [note, setNote] = useState(initial?.note ?? '');
+  const [variantDrafts, setVariantDrafts] = useState<Array<{ label: string; price: string }>>([]);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (!category && categories.length) {
+      setCategory(categories[0].name);
+    }
+  }, [categories, category]);
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
+
   async function save() {
+    if (busy) {
+      return;
+    }
+
     const sellingPrice = parseMoneyInput(price);
+    const priceVariants = variantDrafts
+      .filter((variant) => variant.label.trim() || variant.price)
+      .map((variant) => ({
+        label: variant.label.trim(),
+        sellingPrice: parseMoneyInput(variant.price),
+      }));
     if (!name.trim() || !Number.isFinite(sellingPrice)) {
       Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm và giá bán hợp lệ.');
+      return;
+    }
+    if (priceVariants.some((variant) => !variant.label || !Number.isFinite(variant.sellingPrice))) {
+      Alert.alert('Thiếu giá theo quy cách', 'Mỗi dòng cần có quy cách và giá hợp lệ.');
       return;
     }
 
     setBusy(true);
     try {
       await onSubmit({
-        brand: brand.trim() || undefined,
         category: category.trim() || undefined,
         name: name.trim(),
-        note: note.trim() || undefined,
+        priceVariants,
         sellingPrice,
       });
     } finally {
@@ -435,59 +654,325 @@ function ProductForm({
     }
   }
 
+  if (actionRef) {
+    actionRef.current = save;
+  }
+
   return (
     <View style={styles.form}>
-      <Field label="Tên sản phẩm" onChangeText={setName} placeholder="Ví dụ: Sữa tươi ít đường" value={name} />
-      <MoneyField label="Giá bán" onChangeText={setPrice} value={price} />
-      <Field label="Danh mục" onChangeText={setCategory} placeholder="Ví dụ: Đồ uống" value={category} />
-      <Field label="Thương hiệu" onChangeText={setBrand} placeholder="Nếu có" value={brand} />
-      <Field label="Ghi chú" multiline onChangeText={setNote} placeholder="Quy cách, vị, dung tích..." value={note} />
-      <View style={styles.primaryAction}>
-        <Button disabled={busy} label={actionLabel} onPress={save} />
+      <View style={styles.formBlock}>
+        <Field label="Tên sản phẩm" onChangeText={setName} placeholder="Ví dụ: Sữa tươi ít đường" value={name} />
+        <MoneyField label="Giá bán" onChangeText={setPrice} value={price} />
       </View>
+      <View style={styles.formBlock}>
+        <CategorySelect categories={categories} onChange={setCategory} value={category} />
+      </View>
+      <View style={styles.formBlock}>
+        <View style={styles.variantHeader}>
+          <View style={styles.variantHeaderText}>
+            <Text style={styles.fieldLabel}>Giá theo quy cách</Text>
+          </View>
+          {variantDrafts.length < 8 ? (
+            <Button
+              compact
+              icon="add"
+              label="Thêm"
+              onPress={() => setVariantDrafts((current) => [...current, { label: '', price: '' }])}
+              tone="quiet"
+            />
+          ) : null}
+        </View>
+        {variantDrafts.length ? (
+          <View style={styles.variantTable}>
+            <View style={styles.variantTableHeader}>
+              <Text style={[styles.variantTableHeading, styles.variantRuleColumn]}>Quy cách</Text>
+              <Text style={[styles.variantTableHeading, styles.variantPriceColumn]}>Giá</Text>
+              <View style={styles.variantRemoveSlot} />
+            </View>
+            {variantDrafts.map((variant, index) => (
+              <View key={`variant-${index}`} style={styles.variantTableRow}>
+                <TextInput
+                  scrollEnabled={false}
+                  onChangeText={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
+                  placeholder="500ml"
+                  placeholderTextColor="#738191"
+                  style={[styles.variantTableInput, styles.variantRuleColumn]}
+                  value={variant.label}
+                />
+                <TextInput
+                  keyboardType="numeric"
+                  scrollEnabled={false}
+                  onChangeText={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
+                  placeholder="0"
+                  placeholderTextColor="#738191"
+                  style={[styles.variantTableInput, styles.variantPriceColumn, styles.variantPriceInput]}
+                  value={variant.price}
+                />
+                <Pressable
+                  accessibilityLabel={`Bỏ quy cách ${index + 1}`}
+                  onPress={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
+                  style={({ pressed }) => [styles.variantRemove, pressed && styles.pressed]}
+                >
+                  <Ionicons color={palette.inkSoft} name="close" size={18} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+      {showAction ? (
+        <View style={styles.primaryAction}>
+          <Button disabled={busy} icon="save-outline" label={actionLabel} onPress={save} />
+        </View>
+      ) : null}
     </View>
   );
 }
 
 function ProductList({
+  categories,
+  category,
+  loading,
+  page,
+  pageCount,
   products,
+  productCount,
   query,
   role,
+  onCategories,
+  onCategory,
+  onPage,
   onPrice,
   onQuery,
 }: {
+  categories: ProductCategory[];
+  category?: string;
+  loading: boolean;
+  onCategories: () => void;
+  onCategory: (category?: string) => void;
+  onPage: (page: number) => void;
   onPrice: (product: Product) => void;
   onQuery: (query: string) => void;
+  page: number;
+  pageCount: number;
   products: Product[];
+  productCount: number;
   query: string;
   role: ShopRole;
 }) {
   return (
-    <View style={styles.page}>
-      <Text style={styles.title}>Sản phẩm</Text>
-      <Field label="Tìm theo tên" onChangeText={onQuery} placeholder="Nhập tên sản phẩm" value={query} />
+    <View style={[styles.page, styles.productListPage]}>
+      <View style={styles.searchBlock}>
+        <View style={styles.searchInputShell}>
+          <Ionicons color={palette.inkSoft} name="search" size={18} />
+          <TextInput
+            autoCorrect={false}
+            onChangeText={onQuery}
+            placeholder="Tìm sản phẩm"
+            placeholderTextColor="#738191"
+            style={styles.searchInput}
+            value={query}
+          />
+        </View>
+        <Text style={styles.searchMeta}>{productCount} sản phẩm hiện có</Text>
+      </View>
+      <View style={styles.categoryFilterHeader}>
+        <Text style={styles.fieldLabel}>Danh mục</Text>
+        {role === 'owner' ? <Button compact icon="settings-outline" label="Quản lý" onPress={onCategories} tone="quiet" /> : null}
+      </View>
+      <ScrollView
+        horizontal
+        contentContainerStyle={styles.categoryFilterList}
+        showsHorizontalScrollIndicator={false}
+        style={styles.categoryFilterScroller}
+      >
+        <Pressable
+          onPress={() => onCategory(undefined)}
+          style={({ pressed }) => [styles.categoryChip, !category && styles.categoryChipSelected, pressed && styles.pressed]}
+        >
+          <Text style={[styles.categoryChipText, !category && styles.categoryChipTextSelected]}>Tất cả</Text>
+        </Pressable>
+        {categories.map((item) => {
+          const selected = category === item.name;
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => onCategory(item.name)}
+              style={({ pressed }) => [styles.categoryChip, selected && styles.categoryChipSelected, pressed && styles.pressed]}
+            >
+              <Text style={[styles.categoryChipText, selected && styles.categoryChipTextSelected]}>{item.name}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
       <FlatList
+        contentContainerStyle={styles.listContent}
         data={products}
+        keyboardShouldPersistTaps="handled"
         keyExtractor={(item) => item.id}
-        ListEmptyComponent={<Text style={styles.muted}>Chưa có sản phẩm phù hợp.</Text>}
+        ListEmptyComponent={loading ? (
+          <View style={styles.listLoading}>
+            <ActivityIndicator color={palette.primary} />
+            <Text style={styles.muted}>Đang tải sản phẩm...</Text>
+          </View>
+        ) : <Text style={styles.emptyState}>Chưa có sản phẩm phù hợp.</Text>}
         renderItem={({ item }) => (
           <Pressable onPress={() => onPrice(item)} style={styles.row}>
             {item.main_image_url ? <Image source={{ uri: item.main_image_url }} style={styles.thumb} /> : <View style={styles.thumbBlank} />}
             <View style={styles.rowText}>
               <Text numberOfLines={2} style={styles.rowTitle}>{item.name}</Text>
               <Text style={styles.priceSmall}>{formatPrice(item.selling_price)}</Text>
+              {item.priceVariants?.length ? (
+                <View style={styles.listVariantPrices}>
+                  {item.priceVariants.map((variant) => (
+                    <Text key={variant.id ?? `${item.id}-${variant.label}`} style={styles.listVariantPrice}>
+                      {variant.label}: {formatPrice(variant.sellingPrice)}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
             </View>
-            <Text style={styles.rolePill}>{role === 'owner' ? 'Sửa' : 'Xem'}</Text>
+            <View style={styles.rowLabels}>
+              {!item.is_active ? <Text style={styles.inactivePill}>Ngừng kinh doanh</Text> : null}
+              <Text style={styles.rolePill}>{role === 'owner' ? 'Sửa' : 'Xem'}</Text>
+            </View>
           </Pressable>
         )}
+        style={styles.productList}
       />
+      {pageCount > 1 ? (
+        <View style={styles.pagination}>
+          <IconButton accessibilityLabel="Trang trước" disabled={loading || page <= 0} icon="chevron-back" onPress={() => onPage(page - 1)} />
+          <Text style={styles.paginationText}>Trang {page + 1}/{pageCount}</Text>
+          <IconButton accessibilityLabel="Trang sau" disabled={loading || page >= pageCount - 1} icon="chevron-forward" onPress={() => onPage(page + 1)} />
+        </View>
+      ) : null}
     </View>
+  );
+}
+
+function CategoriesScreen({
+  categories,
+  loading,
+  role,
+  onCreate,
+  onDelete,
+  onRename,
+}: {
+  categories: ProductCategory[];
+  loading: boolean;
+  onCreate: (name: string) => Promise<void>;
+  onDelete: (category: ProductCategory) => Promise<void>;
+  onRename: (category: ProductCategory, name: string) => Promise<void>;
+  role: ShopRole;
+}) {
+  const [name, setName] = useState('');
+  const [editingId, setEditingId] = useState<string>();
+  const [editingName, setEditingName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function createCategory() {
+    if (!name.trim()) {
+      Alert.alert('Thiếu tên danh mục');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await onCreate(name.trim());
+      setName('');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function renameCategory(category: ProductCategory) {
+    if (!editingName.trim()) {
+      Alert.alert('Thiếu tên danh mục');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await onRename(category, editingName.trim());
+      setEditingId(undefined);
+      setEditingName('');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <KeyboardSafeScrollView>
+      <ScreenLead
+        eyebrow="Master data"
+        subtitle="Danh mục dùng để chọn khi tạo sản phẩm và lọc nhanh ở màn tìm kiếm."
+        title="Danh mục sản phẩm"
+      />
+      {role === 'owner' ? (
+        <View style={styles.formBlock}>
+          <Field label="Danh mục mới" onChangeText={setName} placeholder="Ví dụ: Hàng đông lạnh" value={name} />
+          <Button disabled={busy} icon="add" label="Thêm danh mục" onPress={createCategory} />
+        </View>
+      ) : null}
+      {loading ? <ActivityIndicator color={palette.primary} /> : null}
+      {categories.map((category) => {
+        const editing = editingId === category.id;
+        return (
+          <View key={category.id} style={styles.categoryAdminRow}>
+            {editing ? (
+              <TextInput
+                autoFocus
+                onChangeText={setEditingName}
+                placeholder="Tên danh mục"
+                placeholderTextColor="#738191"
+                style={[styles.input, styles.categoryAdminInput]}
+                value={editingName}
+              />
+            ) : <Text style={styles.categoryAdminName}>{category.name}</Text>}
+            {role === 'owner' ? (
+              <View style={styles.categoryAdminActions}>
+                {editing ? (
+                  <>
+                    <IconButton accessibilityLabel="Lưu danh mục" disabled={busy} icon="checkmark" onPress={() => renameCategory(category)} />
+                    <IconButton
+                      accessibilityLabel="Hủy sửa danh mục"
+                      disabled={busy}
+                      icon="close"
+                      onPress={() => {
+                        setEditingId(undefined);
+                        setEditingName('');
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <IconButton
+                      accessibilityLabel="Sửa danh mục"
+                      disabled={busy}
+                      icon="create-outline"
+                      onPress={() => {
+                        setEditingId(category.id);
+                        setEditingName(category.name);
+                      }}
+                    />
+                    <IconButton accessibilityLabel="Xóa danh mục" disabled={busy} icon="trash-outline" onPress={() => onDelete(category)} />
+                  </>
+                )}
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+      {!loading && !categories.length ? <Text style={styles.emptyState}>Chưa có danh mục.</Text> : null}
+    </KeyboardSafeScrollView>
   );
 }
 
 function ScanResults({
   canCreate,
   scan,
+  scanPreviewUri,
   onCreate,
   onExisting,
   onPick,
@@ -497,55 +982,160 @@ function ScanResults({
   onExisting: () => void;
   onPick: (candidate: ScanCandidate) => void;
   scan: ScanResponse;
+  scanPreviewUri?: string;
 }) {
   return (
-    <ScrollView contentContainerStyle={styles.page}>
-      <Text style={styles.title}>Gợi ý từ ảnh</Text>
-      {scan.croppedImageUrl ? <Image source={{ uri: scan.croppedImageUrl }} style={styles.scanPreview} /> : null}
-      <Text style={styles.muted}>
-        {scan.matchLevel === 'low'
-          ? 'Chưa thấy kết quả đủ gần. Bạn vẫn có thể chọn hoặc tạo sản phẩm mới.'
-          : 'Chọn đúng sản phẩm để hiện giá và lưu thêm dữ liệu nhận diện.'}
-      </Text>
-      {scan.results.map((item, index) => (
+    <KeyboardSafeScrollView>
+      <ScreenLead
+        eyebrow="Kết quả quét"
+        subtitle={scan.matchLevel === 'low'
+          ? 'Chưa có kết quả thật gần. Chọn sản phẩm có sẵn hoặc tạo sản phẩm mới từ ảnh.'
+          : 'Chọn đúng sản phẩm để xem giá và nhận diện.'}
+        title="Gợi ý từ ảnh"
+      />
+      <View style={styles.scanSummary}>
+        {scanPreviewUri ? <Image source={{ uri: scanPreviewUri }} style={styles.scanPreview} /> : null}
+        <StatusPill
+          label={scan.matchLevel === 'high' ? 'Độ khớp cao' : scan.matchLevel === 'medium' ? 'Cần kiểm tra' : 'Chưa chắc chắn'}
+          tone={scan.matchLevel === 'high' ? 'primary' : scan.matchLevel === 'medium' ? 'neutral' : 'accent'}
+        />
+      </View>
+      {scan.results.slice(0, 3).map((item, index) => (
         <Pressable key={item.productId} onPress={() => onPick(item)} style={styles.row}>
           {item.imageUrl ? <Image source={{ uri: item.imageUrl }} style={styles.thumb} /> : <View style={styles.thumbBlank} />}
           <View style={styles.rowText}>
             <Text style={styles.rowTitle}>{item.name}</Text>
             <Text style={styles.priceSmall}>{formatPrice(item.price)}</Text>
+            {item.priceVariants?.length ? (
+              <View style={styles.variantPrices}>
+                {item.priceVariants.map((variant) => (
+                  <Text key={variant.id ?? `${item.productId}-${variant.label}`} numberOfLines={1} style={styles.variantPrice}>
+                    {variant.label}: {formatPrice(variant.sellingPrice)}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
           </View>
           <Text style={styles.matchRank}>{index === 0 ? 'Gần nhất' : `Gợi ý ${index + 1}`}</Text>
         </Pressable>
       ))}
-      <View style={styles.formActions}>
-        <Button label="Chọn sản phẩm đã có" onPress={onExisting} tone="quiet" />
-        {canCreate ? <Button label="Tạo sản phẩm từ ảnh" onPress={onCreate} tone="quiet" /> : null}
+      <View style={styles.scanResultActions}>
+        <View style={styles.inlineAction}>
+          <Button compact icon="search-outline" label="Tìm sản phẩm" onPress={onExisting} tone="quiet" />
+        </View>
+        {canCreate ? (
+          <View style={styles.inlineAction}>
+            <Button compact icon="add" label="Tạo sản phẩm" onPress={onCreate} tone="quiet" />
+          </View>
+        ) : null}
       </View>
-    </ScrollView>
+    </KeyboardSafeScrollView>
   );
 }
 
 function PriceScreen({
+  categories,
   product,
   role,
   scanId,
+  supplementPreviewUri,
+  supplementScanId,
+  onCaptureSupplement,
   onConfirmed,
+  onDelete,
+  onIdle,
+  onLoading,
+  onSuccess,
   onUpdated,
 }: {
+  categories: ProductCategory[];
+  onCaptureSupplement: () => void;
   onConfirmed: () => Promise<void>;
+  onDelete: () => Promise<void>;
+  onIdle: () => void;
+  onLoading: (message: string) => void;
+  onSuccess: (message: string) => void;
   onUpdated: () => Promise<void>;
   product: Product;
   role: ShopRole;
   scanId?: string;
+  supplementPreviewUri?: string;
+  supplementScanId?: string;
 }) {
+  const [name, setName] = useState(product.name);
+  const [category, setCategory] = useState(product.category ?? '');
   const [price, setPrice] = useState(formatMoneyInput(product.selling_price));
   const [busy, setBusy] = useState(false);
+  const [references, setReferences] = useState<ProductReference[]>([]);
+  const [referencesLoading, setReferencesLoading] = useState(true);
+  const [priceVariants, setPriceVariants] = useState<PriceVariant[]>([]);
+  const [variantDrafts, setVariantDrafts] = useState<Array<{ id?: string; label: string; price: string }>>([]);
   const [history, setHistory] = useState<Array<{
     changed_at: string;
     id: string;
     new_price: number;
     old_price: number | null;
   }>>([]);
+
+  useEffect(() => {
+    setName(product.name);
+    setCategory(product.category ?? '');
+    setPrice(formatMoneyInput(product.selling_price));
+  }, [product.category, product.id, product.name, product.selling_price]);
+
+  useEffect(() => {
+    let active = true;
+
+    setReferencesLoading(true);
+    getProductReferences(product.id)
+      .then(({ references: nextReferences }) => {
+        if (active) {
+          setReferences(nextReferences);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setReferences([]);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setReferencesLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [product.id]);
+
+  async function loadPriceVariants() {
+    const { data, error } = await supabase
+      .from('product_price_variants')
+      .select('id, label, selling_price')
+      .eq('product_id', product.id)
+      .order('created_at', { ascending: true });
+
+    if (!error) {
+      const nextVariants = (data ?? []).map((variant) => ({
+        id: variant.id,
+        label: variant.label,
+        sellingPrice: Number(variant.selling_price),
+      }));
+      setPriceVariants(nextVariants);
+      setVariantDrafts(nextVariants.map((variant) => ({
+        id: variant.id,
+        label: variant.label,
+        price: formatMoneyInput(variant.sellingPrice),
+      })));
+    }
+  }
+
+  useEffect(() => {
+    setPriceVariants([]);
+    setVariantDrafts([]);
+    loadPriceVariants();
+  }, [product.id]);
 
   useEffect(() => {
     supabase
@@ -567,54 +1157,234 @@ function PriceScreen({
     }
 
     setBusy(true);
+    onLoading('Đang lưu ảnh nhận diện...');
     try {
       await confirmScan(scanId, product.id);
-      Alert.alert('Đã lưu', 'Ảnh quét đã được thêm vào dữ liệu sản phẩm.');
+      onSuccess('Đã lưu ảnh quét vào dữ liệu sản phẩm.');
       await onConfirmed();
     } catch (error) {
+      onIdle();
       Alert.alert('Không xác nhận được', (error as Error).message);
     } finally {
       setBusy(false);
     }
   }
 
-  async function updatePrice() {
-    const value = parseMoneyInput(price);
-    if (!Number.isFinite(value)) {
-      Alert.alert('Giá không hợp lệ');
+  async function saveProduct() {
+    const sellingPrice = parseMoneyInput(price);
+    const nextVariants = variantDrafts
+      .filter((variant) => variant.label.trim() || variant.price)
+      .map((variant) => ({
+        label: variant.label.trim(),
+        sellingPrice: parseMoneyInput(variant.price),
+      }));
+    if (!name.trim() || !Number.isFinite(sellingPrice)) {
+      Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm và giá bán hợp lệ.');
+      return;
+    }
+    if (nextVariants.some((variant) => !variant.label || !Number.isFinite(variant.sellingPrice))) {
+      Alert.alert('Thiếu giá theo quy cách', 'Mỗi dòng cần có quy cách và giá hợp lệ.');
       return;
     }
 
     setBusy(true);
-    const { error } = await supabase.rpc('update_product_price', {
-      new_selling_price: value,
-      target_product_id: product.id,
-    });
+    onLoading('Đang lưu thay đổi sản phẩm...');
+    try {
+      await updateProduct(product.id, {
+        category: category || undefined,
+        name: name.trim(),
+        priceVariants: nextVariants,
+        scanId: supplementScanId,
+        sellingPrice,
+      });
+      onSuccess('Đã cập nhật sản phẩm.');
+      await onUpdated();
+    } catch (error) {
+      onIdle();
+      Alert.alert('Không lưu được sản phẩm', (error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleProductStatus() {
+    setBusy(true);
+    onLoading('Đang cập nhật trạng thái sản phẩm...');
+    const { error } = await supabase
+      .from('products')
+      .update({ is_active: !product.is_active })
+      .eq('id', product.id)
+      .eq('shop_id', product.shop_id);
     setBusy(false);
 
     if (error) {
-      Alert.alert('Không sửa được giá', error.message);
+      onIdle();
+      Alert.alert('Không đổi được trạng thái sản phẩm', error.message);
       return;
     }
 
+    onSuccess(product.is_active ? 'Sản phẩm đã chuyển sang ngừng kinh doanh.' : 'Sản phẩm đã kinh doanh lại.');
     await onUpdated();
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.page}>
-      {product.main_image_url ? <Image source={{ uri: product.main_image_url }} style={styles.productHero} /> : null}
-      <Text style={styles.title}>{product.name}</Text>
-      <Text style={styles.priceHero}>{formatPrice(product.selling_price)}</Text>
+    <KeyboardSafeScrollView
+      footer={role === 'owner' ? (
+        <View style={styles.footer}>
+          <View style={styles.footerButtonWide}>
+            <Button disabled={busy} icon="save-outline" label="Lưu sản phẩm" onPress={saveProduct} />
+          </View>
+        </View>
+      ) : undefined}
+    >
+      <View style={styles.productDetailSummary}>
+        <View style={styles.productDetailSummaryMain}>
+          <Text numberOfLines={2} style={styles.productDetailTitle}>{product.name}</Text>
+          {!product.is_active ? <StatusPill label="Ngừng kinh doanh" tone="accent" /> : null}
+        </View>
+        <View style={styles.productDetailPriceBlock}>
+          <Text style={styles.productDetailPriceLabel}>Giá hiện tại</Text>
+          <Text adjustsFontSizeToFit minimumFontScale={0.82} numberOfLines={1} style={styles.productDetailPrice}>
+            {formatPrice(product.selling_price)}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.referenceSection}>
+        <View style={styles.referenceHeading}>
+          <Text style={styles.sectionTitle}>Ảnh nhận diện</Text>
+          <Text style={styles.muted}>Tối đa 2 embedding</Text>
+        </View>
+        {referencesLoading ? <ActivityIndicator color={palette.primary} /> : null}
+        {!referencesLoading && !references.length && role !== 'owner' ? (
+          <Text style={styles.muted}>Sản phẩm này chưa có ảnh tham chiếu để nhận diện.</Text>
+        ) : null}
+        {references.length ? (
+          <View style={styles.referenceGrid}>
+            {references.map((reference, index) => (
+              <View key={reference.id} style={styles.referenceCard}>
+                {reference.imageUrl ? (
+                  <Image source={{ uri: reference.imageUrl }} style={styles.referenceImage} />
+                ) : (
+                  <View style={styles.referenceImageBlank}>
+                    <Ionicons color={palette.inkSoft} name="image-outline" size={24} />
+                  </View>
+                )}
+                <Text numberOfLines={1} style={styles.referenceLabel}>
+                  {references.length === 1 ? 'Ảnh tham chiếu' : index === 0 ? 'Ảnh đầu tiên' : 'Confirm mới nhất'}
+                </Text>
+                <Text style={styles.referenceDate}>{new Date(reference.createdAt).toLocaleDateString('vi-VN')}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {!referencesLoading && !references.length && role === 'owner' ? (
+          <Pressable
+            accessibilityLabel="Chụp ảnh nhận diện sản phẩm"
+            onPress={onCaptureSupplement}
+            style={({ pressed }) => [styles.supplementPhotoTarget, pressed && styles.pressed]}
+          >
+            {supplementPreviewUri ? (
+              <Image source={{ uri: supplementPreviewUri }} style={styles.supplementPhotoPreview} />
+            ) : (
+              <View style={styles.supplementPhotoEmpty}>
+                <Ionicons color={palette.primaryDark} name="camera-outline" size={34} />
+              </View>
+            )}
+            <View style={styles.supplementCameraBadge}>
+              <Ionicons color={palette.white} name="camera" size={16} />
+            </View>
+          </Pressable>
+        ) : null}
+      </View>
+      {priceVariants.length && role !== 'owner' ? (
+        <View style={styles.variantSection}>
+          <Text style={styles.sectionTitle}>Giá theo quy cách</Text>
+          {priceVariants.map((variant) => (
+            <View key={variant.id ?? variant.label} style={styles.variantPriceRow}>
+              <Text numberOfLines={1} style={styles.variantLabel}>{variant.label}</Text>
+              <Text style={styles.priceSmall}>{formatPrice(variant.sellingPrice)}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
       {scanId ? (
         <View style={styles.primaryAction}>
-          <Button disabled={busy} label="Đúng rồi, lưu ảnh học thêm" onPress={confirm} />
+          <Button disabled={busy} icon="checkmark-circle-outline" label="Xác nhận đúng sản phẩm" onPress={confirm} />
         </View>
       ) : null}
       {role === 'owner' ? (
-        <View style={styles.priceEditor}>
-          <MoneyField label="Giá mới" onChangeText={setPrice} value={price} />
-          <Button disabled={busy} label="Lưu giá" onPress={updatePrice} tone="quiet" />
-        </View>
+        <>
+          <View style={styles.priceEditor}>
+            <Field label="Tên sản phẩm" onChangeText={setName} value={name} />
+            <CategorySelect categories={categories} onChange={setCategory} value={category} />
+            <MoneyField label="Giá bán" onChangeText={setPrice} value={price} />
+          </View>
+          <View style={styles.variantSection}>
+            <View style={styles.variantHeader}>
+              <View style={styles.variantHeaderText}>
+                <Text style={styles.sectionTitle}>Giá theo quy cách</Text>
+              </View>
+              {variantDrafts.length < 8 ? (
+                <Button
+                  compact
+                  icon="add"
+                  label="Thêm"
+                  onPress={() => setVariantDrafts((current) => [...current, { label: '', price: '' }])}
+                  tone="quiet"
+                />
+              ) : null}
+            </View>
+            {variantDrafts.length ? (
+              <View style={styles.variantTable}>
+                <View style={styles.variantTableHeader}>
+                  <Text style={[styles.variantTableHeading, styles.variantRuleColumn]}>Quy cách</Text>
+                  <Text style={[styles.variantTableHeading, styles.variantPriceColumn]}>Giá</Text>
+                  <View style={styles.variantRemoveSlot} />
+                </View>
+                {variantDrafts.map((variant, index) => (
+                  <View key={variant.id ?? `detail-variant-${index}`} style={styles.variantTableRow}>
+                    <TextInput
+                      scrollEnabled={false}
+                      onChangeText={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
+                      placeholder="500ml"
+                      placeholderTextColor="#738191"
+                      style={[styles.variantTableInput, styles.variantRuleColumn]}
+                      value={variant.label}
+                    />
+                    <TextInput
+                      keyboardType="numeric"
+                      scrollEnabled={false}
+                      onChangeText={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
+                      placeholder="0"
+                      placeholderTextColor="#738191"
+                      style={[styles.variantTableInput, styles.variantPriceColumn, styles.variantPriceInput]}
+                      value={variant.price}
+                    />
+                    <Pressable
+                      accessibilityLabel={`Bỏ quy cách ${index + 1}`}
+                      onPress={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
+                      style={({ pressed }) => [styles.variantRemove, pressed && styles.pressed]}
+                    >
+                      <Ionicons color={palette.inkSoft} name="close" size={18} />
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            ) : <Text style={styles.fieldHelper}>Chưa có giá theo quy cách.</Text>}
+          </View>
+          <View style={styles.productStatusAction}>
+            <Button
+              disabled={busy}
+              icon={product.is_active ? 'ban-outline' : 'refresh-outline'}
+              label={product.is_active ? 'Ngừng kinh doanh' : 'Kinh doanh lại'}
+              onPress={toggleProductStatus}
+              tone={product.is_active ? 'danger' : 'quiet'}
+            />
+          </View>
+          <View style={styles.productStatusAction}>
+            <Button disabled={busy} icon="trash-outline" label="Xóa sản phẩm" onPress={onDelete} tone="danger" />
+          </View>
+        </>
       ) : (
         <Text style={styles.muted}>Nhân viên chỉ xem giá. Chủ tiệm có thể sửa giá.</Text>
       )}
@@ -627,22 +1397,41 @@ function PriceScreen({
           <Text style={styles.muted}>{new Date(item.changed_at).toLocaleString('vi-VN')}</Text>
         </View>
       )) : <Text style={styles.muted}>Chưa có lần đổi giá nào.</Text>}
-    </ScrollView>
+    </KeyboardSafeScrollView>
   );
 }
 
 export default function App() {
+  const [fontsLoaded, fontError] = useFonts({
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    Inter_800ExtraBold,
+  });
   const [session, setSession] = useState<Session | null>(null);
+  const scannedProductSaveRef = useRef<(() => void) | undefined>(undefined);
+  const [scannedProductFormBusy, setScannedProductFormBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [shops, setShops] = useState<Shop[]>([]);
   const [activeShopId, setActiveShopId] = useState<string>();
+  const [categories, setCategories] = useState<ProductCategory[]>([]);
   const [view, setView] = useState<ViewName>('home');
   const [products, setProducts] = useState<Product[]>([]);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productCount, setProductCount] = useState(0);
+  const [productPage, setProductPage] = useState(0);
   const [query, setQuery] = useState('');
+  const [categoryQuery, setCategoryQuery] = useState<string>();
   const [scan, setScan] = useState<ScanResponse>();
+  const [scanPreviewUri, setScanPreviewUri] = useState<string>();
   const [selectedProduct, setSelectedProduct] = useState<Product>();
   const [selectedScanId, setSelectedScanId] = useState<string>();
+  const [supplementScanId, setSupplementScanId] = useState<string>();
+  const [supplementPreviewUri, setSupplementPreviewUri] = useState<string>();
+  const [cameraPurpose, setCameraPurpose] = useState<CameraPurpose>('lookup');
   const [profileOpen, setProfileOpen] = useState(false);
+  const [operation, setOperation] = useState<{ message: string; phase: 'loading' | 'success' }>();
   const [viewHistory, setViewHistory] = useState<ViewName[]>([]);
 
   const activeShop = useMemo(() => shops.find((shop) => shop.id === activeShopId), [activeShopId, shops]);
@@ -662,6 +1451,7 @@ export default function App() {
     } else {
       setShops([]);
       setActiveShopId(undefined);
+      setCategories([]);
     }
   }, [session]);
 
@@ -669,7 +1459,30 @@ export default function App() {
     if (activeShopId) {
       loadProducts();
     }
-  }, [activeShopId, query]);
+  }, [activeShopId, categoryQuery, productPage, query]);
+
+  useEffect(() => {
+    if (activeShopId) {
+      loadCategories();
+    }
+  }, [activeShopId]);
+
+  useEffect(() => {
+    if (operation?.phase !== 'success') {
+      return;
+    }
+
+    const timeout = setTimeout(() => setOperation(undefined), 1300);
+    return () => clearTimeout(timeout);
+  }, [operation]);
+
+  function showLoading(message: string) {
+    setOperation({ message, phase: 'loading' });
+  }
+
+  function showSuccess(message: string) {
+    setOperation({ message, phase: 'success' });
+  }
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -707,24 +1520,149 @@ export default function App() {
   }
 
   async function loadProducts() {
+    setProductsLoading(true);
     let request = supabase
       .from('products')
-      .select('id, shop_id, name, category, brand, selling_price, note, main_image_url')
+      .select('id, shop_id, name, category, brand, selling_price, note, main_image_url, is_active', { count: 'exact' })
       .eq('shop_id', activeShopId)
-      .eq('is_active', true)
       .order('name')
-      .limit(60);
+      .range(productPage * productPageSize, productPage * productPageSize + productPageSize - 1);
 
     if (query.trim()) {
       request = request.ilike('name', `%${query.trim()}%`);
     }
+    if (categoryQuery) {
+      request = request.eq('category', categoryQuery);
+    }
 
-    const { data, error } = await request;
+    try {
+      const { count, data, error } = await request;
+      if (error) {
+        Alert.alert('Không tải được sản phẩm', error.message);
+        return;
+      }
+      const nextProducts = (data ?? []) as Product[];
+      const productIds = nextProducts.map((product) => product.id);
+      let variantsByProduct = new Map<string, PriceVariant[]>();
+      if (productIds.length) {
+        const { data: variants, error: variantError } = await supabase
+          .from('product_price_variants')
+          .select('id, product_id, label, selling_price')
+          .in('product_id', productIds)
+          .order('created_at', { ascending: true });
+        if (variantError) {
+          console.warn('Could not load product price variants for product list.', variantError.message);
+        } else {
+          variantsByProduct = (variants ?? []).reduce((next, variant) => {
+            const productVariants = next.get(variant.product_id) ?? [];
+            productVariants.push({
+              id: variant.id,
+              label: variant.label,
+              sellingPrice: Number(variant.selling_price),
+            });
+            next.set(variant.product_id, productVariants);
+            return next;
+          }, new Map<string, PriceVariant[]>());
+        }
+      }
+
+      setProductCount(count ?? 0);
+      setProducts(nextProducts.map((product) => ({
+        ...product,
+        priceVariants: variantsByProduct.get(product.id) ?? [],
+      })));
+    } finally {
+      setProductsLoading(false);
+    }
+  }
+
+  async function loadCategories() {
+    const { data, error } = await supabase
+      .from('product_categories')
+      .select('id, name')
+      .eq('shop_id', activeShopId)
+      .order('display_order')
+      .order('name');
+
     if (error) {
-      Alert.alert('Không tải được sản phẩm', error.message);
+      Alert.alert('Không tải được danh mục', error.message);
       return;
     }
-    setProducts((data ?? []) as Product[]);
+
+    setCategories((data ?? []) as ProductCategory[]);
+  }
+
+  async function createCategory(name: string) {
+    showLoading('Đang thêm danh mục...');
+    const { error } = await supabase.from('product_categories').insert({
+      display_order: (categories.length + 1) * 10,
+      name,
+      shop_id: activeShopId,
+    });
+    if (error) {
+      setOperation(undefined);
+      Alert.alert('Không tạo được danh mục', error.message);
+      return;
+    }
+
+    showSuccess('Đã thêm danh mục.');
+    await loadCategories();
+  }
+
+  async function renameCategory(category: ProductCategory, name: string) {
+    showLoading('Đang cập nhật danh mục...');
+    const { error } = await supabase
+      .from('product_categories')
+      .update({ name })
+      .eq('id', category.id)
+      .eq('shop_id', activeShopId);
+    if (error) {
+      setOperation(undefined);
+      Alert.alert('Không sửa được danh mục', error.message);
+      return;
+    }
+
+    const { error: productError } = await supabase
+      .from('products')
+      .update({ category: name })
+      .eq('shop_id', activeShopId)
+      .eq('category', category.name);
+    if (productError) {
+      setOperation(undefined);
+      Alert.alert('Đã đổi tên danh mục nhưng chưa cập nhật sản phẩm', productError.message);
+      return;
+    }
+
+    setCategoryQuery((current) => current === category.name ? name : current);
+    showSuccess('Đã cập nhật danh mục.');
+    await Promise.all([loadCategories(), loadProducts()]);
+  }
+
+  async function deleteCategory(category: ProductCategory) {
+    Alert.alert('Xóa danh mục?', 'Sản phẩm đã gắn danh mục này vẫn còn và vẫn tìm được ở mục Tất cả.', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        style: 'destructive',
+        text: 'Xóa',
+        onPress: async () => {
+          showLoading('Đang xóa danh mục...');
+          const { error } = await supabase
+            .from('product_categories')
+            .delete()
+            .eq('id', category.id)
+            .eq('shop_id', activeShopId);
+          if (error) {
+            setOperation(undefined);
+            Alert.alert('Không xóa được danh mục', error.message);
+            return;
+          }
+
+          setCategoryQuery((current) => current === category.name ? undefined : current);
+          showSuccess('Đã xóa danh mục.');
+          await loadCategories();
+        },
+      },
+    ]);
   }
 
   async function submitScan(uri: string) {
@@ -734,11 +1672,45 @@ export default function App() {
 
     try {
       const response = await scanProduct(activeShopId, uri);
+      const returnsToCreate = cameraPurpose === 'product-create';
+      const returnsToSupplement = cameraPurpose === 'product-supplement';
       setScan(response);
-      navigate('scan-results');
+      getScanPreviewUri(response.scanId)
+        .then((previewUri) => {
+          if (returnsToSupplement) {
+            setSupplementPreviewUri(previewUri);
+          } else {
+            setScanPreviewUri(previewUri);
+          }
+        })
+        .catch(() => returnsToSupplement ? setSupplementPreviewUri(undefined) : setScanPreviewUri(undefined));
+      setCameraPurpose('lookup');
+      if (returnsToSupplement) {
+        setSupplementScanId(response.scanId);
+        goBack();
+      } else if (returnsToCreate) {
+        goBack();
+      } else {
+        navigate('scan-results');
+      }
     } catch (error) {
       Alert.alert('Không quét được ảnh', (error as Error).message);
     }
+  }
+
+  function openLookupCamera() {
+    setCameraPurpose('lookup');
+    navigate('camera');
+  }
+
+  function openCreatePhotoCamera() {
+    setCameraPurpose('product-create');
+    navigate('camera');
+  }
+
+  function openSupplementPhotoCamera() {
+    setCameraPurpose('product-supplement');
+    navigate('camera');
   }
 
   function navigate(nextView: ViewName) {
@@ -771,8 +1743,12 @@ export default function App() {
 
   function goHome() {
     setScan(undefined);
+    setScanPreviewUri(undefined);
     setSelectedProduct(undefined);
     setSelectedScanId(undefined);
+    setSupplementScanId(undefined);
+    setSupplementPreviewUri(undefined);
+    setCameraPurpose('lookup');
     setProfileOpen(false);
     setViewHistory([]);
     setView('home');
@@ -787,63 +1763,138 @@ export default function App() {
       brand: null,
       category: null,
       id: candidate.productId,
+      is_active: true,
       main_image_url: candidate.imageUrl,
       name: candidate.name,
       note: null,
       selling_price: candidate.price,
       shop_id: activeShopId,
     });
+    setSupplementScanId(undefined);
+    setSupplementPreviewUri(undefined);
     setSelectedScanId(scan?.scanId);
     navigate('price');
   }
 
+  function promoteConfirmedCandidate(productId: string) {
+    setScan((current) => {
+      if (!current) {
+        return current;
+      }
+
+      const confirmed = current.results.find((candidate) => candidate.productId === productId);
+      if (!confirmed) {
+        return current;
+      }
+
+      return {
+        ...current,
+        results: [confirmed, ...current.results.filter((candidate) => candidate.productId !== productId)],
+      };
+    });
+  }
+
   async function createManualProduct(payload: {
-    brand?: string;
     category?: string;
     name: string;
-    note?: string;
+    priceVariants?: PriceVariant[];
     sellingPrice: number;
   }) {
-    const { error } = await supabase.from('products').insert({
-      brand: payload.brand,
+    showLoading('Đang lưu sản phẩm...');
+    const { data: product, error } = await supabase.from('products').insert({
       category: payload.category,
       name: payload.name,
-      note: payload.note,
       selling_price: payload.sellingPrice,
       shop_id: activeShopId,
-    });
+    }).select('id, shop_id').single();
 
-    if (error) {
-      Alert.alert('Không lưu được sản phẩm', error.message);
+    if (error || !product) {
+      setOperation(undefined);
+      Alert.alert('Không lưu được sản phẩm', error?.message ?? 'Không nhận được sản phẩm vừa tạo.');
       return;
     }
 
+    if (payload.priceVariants?.length) {
+      const { error: variantError } = await supabase.from('product_price_variants').insert(
+        payload.priceVariants.map((variant) => ({
+          label: variant.label,
+          product_id: product.id,
+          selling_price: variant.sellingPrice,
+          shop_id: product.shop_id,
+        })),
+      );
+      if (variantError) {
+        setOperation(undefined);
+        Alert.alert('Không lưu được giá theo quy cách', variantError.message);
+        return;
+      }
+    }
+
     await loadProducts();
-    replaceView('products');
+    showSuccess('Đã lưu sản phẩm mới.');
+    goBack();
   }
 
   async function createScannedProduct(payload: {
-    brand?: string;
     category?: string;
     name: string;
-    note?: string;
+    priceVariants?: PriceVariant[];
     sellingPrice: number;
   }) {
     if (!scan) {
       return;
     }
+    showLoading('Đang lưu sản phẩm và ảnh...');
     try {
       await createProductFromScan(scan.scanId, payload);
       await loadProducts();
-      Alert.alert('Đã lưu', 'Sản phẩm đã có ảnh và embedding đầu tiên.');
-      replaceView('products');
+      showSuccess('Đã lưu sản phẩm mới và ảnh nhận diện đầu tiên.');
+      goBack();
     } catch (error) {
+      setOperation(undefined);
       Alert.alert('Không tạo được sản phẩm', (error as Error).message);
     }
   }
 
-  if (!ready) {
-    return <ActivityIndicator style={styles.center} />;
+  async function removeSelectedProduct() {
+    if (!selectedProduct) {
+      return;
+    }
+
+    Alert.alert('Xóa sản phẩm?', 'Ảnh, embedding, lịch sử giá và giá theo quy cách của sản phẩm sẽ bị xóa.', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: async () => {
+          showLoading('Đang xóa sản phẩm và dữ liệu liên quan...');
+          try {
+            await deleteProduct(selectedProduct.id);
+            await loadProducts();
+            setSelectedProduct(undefined);
+            setSupplementScanId(undefined);
+            setSupplementPreviewUri(undefined);
+            showSuccess('Đã xóa sản phẩm.');
+            replaceView('products');
+          } catch (error) {
+            setOperation(undefined);
+            Alert.alert('Không xóa được sản phẩm', (error as Error).message);
+          }
+        },
+      },
+    ]);
+  }
+
+  if ((!fontsLoaded && !fontError) || !ready) {
+    return (
+      <SafeAreaProvider>
+        <SafeAreaView style={styles.shell}>
+          <View style={styles.loadingScreen}>
+            <ActivityIndicator color={palette.primary} size="large" />
+          </View>
+        </SafeAreaView>
+      </SafeAreaProvider>
+    );
   }
 
   if (!session) {
@@ -857,6 +1908,7 @@ export default function App() {
   const role = activeShop?.role ?? 'staff';
   const screenTitle: Record<ViewName, string> = {
     camera: 'Chụp sản phẩm',
+    categories: 'Danh mục',
     create: scan ? 'Tạo từ ảnh' : 'Thêm sản phẩm',
     home: 'Trang chính',
     price: 'Chi tiết giá',
@@ -869,10 +1921,8 @@ export default function App() {
       <SafeAreaView style={styles.shell}>
         <View style={styles.topbar}>
           <IconButton accessibilityLabel="Về trang chính" icon="home-outline" onPress={goHome} />
-          <View style={styles.shopHeader}>
-            <Text style={styles.shopName}>{activeShop?.name}</Text>
-            <Text style={styles.muted}>{role === 'owner' ? 'Chủ tiệm' : 'Người bán phụ'}</Text>
-          </View>
+          {view !== 'home' ? <IconButton accessibilityLabel="Quay lại" icon="arrow-back" onPress={goBack} /> : null}
+          <Text numberOfLines={1} style={styles.topbarTitle}>{screenTitle[view]}</Text>
           <IconButton
             accessibilityLabel="Mở hồ sơ"
             icon={profileOpen ? 'person-circle' : 'person-circle-outline'}
@@ -886,87 +1936,194 @@ export default function App() {
               <Text numberOfLines={1} style={styles.profileTitle}>{session.user.email ?? 'Tài khoản cửa hàng'}</Text>
               <Text style={styles.profileMeta}>{activeShop?.name}</Text>
               <Text style={styles.profileMeta}>{role === 'owner' ? 'Chủ tiệm' : 'Người bán phụ'}</Text>
-              <Button label="Đăng xuất" onPress={() => supabase.auth.signOut()} tone="quiet" />
+              <Button icon="log-out-outline" label="Đăng xuất" onPress={() => supabase.auth.signOut()} tone="quiet" />
             </View>
           </>
         ) : null}
-        {view !== 'home' ? <ScreenToolbar onBack={goBack} title={screenTitle[view]} /> : null}
+        {operation ? <OperationModal message={operation.message} phase={operation.phase} /> : null}
         {view === 'home' ? (
           <View style={styles.page}>
-            <Text style={styles.title}>Tra giá nhanh</Text>
-            <Button label="Chụp sản phẩm" onPress={() => navigate('camera')} />
-            <Button
-              label="Tìm sản phẩm"
-              onPress={() => {
-                setScan(undefined);
-                navigate('products');
-              }}
-              tone="quiet"
-            />
-            {role === 'owner' ? (
+            <View style={styles.homeHero}>
+              <StatusPill label={role === 'owner' ? 'Chủ tiệm' : 'Người bán phụ'} tone="neutral" />
+              <ScreenLead
+                eyebrow="Quầy bán hàng"
+                subtitle="Quét để tra giá ngay, hoặc tìm lại sản phẩm đã lưu trong cửa hàng."
+                title="Tra giá nhanh"
+              />
+              <Button icon="camera-outline" label="Chụp sản phẩm" onPress={openLookupCamera} />
+            </View>
+            <View style={styles.quickActions}>
               <Button
-                label="Thêm sản phẩm thủ công"
+                icon="search-outline"
+                label="Tìm sản phẩm"
                 onPress={() => {
                   setScan(undefined);
-                  navigate('create');
+                  setProductPage(0);
+                  navigate('products');
                 }}
                 tone="quiet"
               />
-            ) : null}
+              {role === 'owner' ? (
+                <Button
+                  icon="add-circle-outline"
+                  label="Thêm sản phẩm thủ công"
+                  onPress={() => {
+                    setScan(undefined);
+                    setScanPreviewUri(undefined);
+                    navigate('create');
+                  }}
+                  tone="quiet"
+                />
+              ) : null}
+            </View>
+            <View style={styles.homeMetrics}>
+              <View style={styles.metric}>
+                <Text style={styles.metricValue}>{products.length}</Text>
+                <Text style={styles.metricLabel}>sản phẩm đã tải</Text>
+              </View>
+              <View style={styles.metric}>
+                <Text style={styles.metricValue}>{scan ? '1' : '0'}</Text>
+                <Text style={styles.metricLabel}>phiên quét gần đây</Text>
+              </View>
+            </View>
           </View>
         ) : null}
         {view === 'camera' ? <CameraScreen onBack={goBack} onScan={submitScan} /> : null}
         {view === 'products' ? (
           <ProductList
+            categories={categories}
+            category={categoryQuery}
+            loading={productsLoading}
+            onCategories={() => navigate('categories')}
+            onCategory={(nextCategory) => {
+              setCategoryQuery(nextCategory);
+              setProductPage(0);
+            }}
+            onPage={setProductPage}
             onPrice={(product) => {
               setSelectedProduct(product);
-              setSelectedScanId(scan?.scanId);
+              setSelectedScanId(undefined);
+              setSupplementScanId(undefined);
+              setSupplementPreviewUri(undefined);
               navigate('price');
             }}
-            onQuery={setQuery}
+            onQuery={(nextQuery) => {
+              setProductPage(0);
+              setQuery(nextQuery);
+            }}
+            page={productPage}
+            pageCount={Math.max(1, Math.ceil(productCount / productPageSize))}
+            productCount={productCount}
             products={products}
             query={query}
             role={role}
           />
         ) : null}
+        {view === 'categories' ? (
+          <CategoriesScreen
+            categories={categories}
+            loading={false}
+            onCreate={createCategory}
+            onDelete={deleteCategory}
+            onRename={renameCategory}
+            role={role}
+          />
+        ) : null}
         {view === 'create' ? (
-          <ScrollView contentContainerStyle={styles.page}>
-            <Text style={styles.title}>{scan ? 'Tạo sản phẩm từ ảnh' : 'Thêm sản phẩm'}</Text>
-            {scan?.croppedImageUrl ? <Image source={{ uri: scan.croppedImageUrl }} style={styles.scanPreview} /> : null}
-            <ProductForm
-              actionLabel={scan ? 'Lưu ảnh và sản phẩm' : 'Lưu sản phẩm'}
-              onSubmit={scan ? createScannedProduct : createManualProduct}
+          <KeyboardSafeScrollView
+            footer={scan ? (
+              <View style={styles.footer}>
+                <View style={styles.footerButtonWide}>
+                  <Button
+                    disabled={scannedProductFormBusy}
+                    icon="save-outline"
+                    label="Lưu ảnh và sản phẩm"
+                    onPress={() => scannedProductSaveRef.current?.()}
+                  />
+                </View>
+              </View>
+            ) : undefined}
+          >
+            <ScreenLead
+              eyebrow={scan ? 'Từ ảnh quét' : 'Sản phẩm mới'}
+              subtitle={scan ? 'Kiểm tra thông tin trước khi lưu ảnh vào sản phẩm mới.' : 'Lưu tên, giá và thông tin nhận diện dễ tìm.'}
+              title={scan ? 'Tạo sản phẩm từ ảnh' : 'Thêm sản phẩm'}
             />
-          </ScrollView>
+            <View style={styles.referenceSection}>
+              <View style={styles.referenceHeading}>
+                <Text style={styles.sectionTitle}>Ảnh nhận diện</Text>
+                <Text style={styles.muted}>Ảnh đầu tiên</Text>
+              </View>
+              <Pressable
+                accessibilityLabel="Chụp ảnh nhận diện sản phẩm"
+                onPress={openCreatePhotoCamera}
+                style={({ pressed }) => [styles.supplementPhotoTarget, pressed && styles.pressed]}
+              >
+                {scanPreviewUri ? (
+                  <Image source={{ uri: scanPreviewUri }} style={styles.supplementPhotoPreview} />
+                ) : (
+                  <View style={styles.supplementPhotoEmpty}>
+                    <Ionicons color={palette.primaryDark} name="camera-outline" size={34} />
+                  </View>
+                )}
+                <View style={styles.supplementCameraBadge}>
+                  <Ionicons color={palette.white} name="camera" size={16} />
+                </View>
+              </Pressable>
+            </View>
+            <ProductForm
+              actionRef={scan ? scannedProductSaveRef : undefined}
+              actionLabel={scan ? 'Lưu ảnh và sản phẩm' : 'Lưu sản phẩm'}
+              categories={categories}
+              onBusyChange={scan ? setScannedProductFormBusy : undefined}
+              onSubmit={scan ? createScannedProduct : createManualProduct}
+              showAction={!scan}
+            />
+          </KeyboardSafeScrollView>
         ) : null}
         {view === 'scan-results' && scan ? (
           <ScanResults
             canCreate={role === 'owner'}
             onCreate={() => navigate('create')}
-            onExisting={() => navigate('products')}
+            onExisting={() => {
+              setProductPage(0);
+              navigate('products');
+            }}
             onPick={showCandidate}
             scan={scan}
+            scanPreviewUri={scanPreviewUri}
           />
         ) : null}
         {view === 'price' && selectedProduct ? (
           <PriceScreen
+            categories={categories}
+            onCaptureSupplement={openSupplementPhotoCamera}
             onConfirmed={async () => {
               await loadProducts();
-              goHome();
+              promoteConfirmedCandidate(selectedProduct.id);
+              goBack();
             }}
+            onDelete={removeSelectedProduct}
+            onIdle={() => setOperation(undefined)}
+            onLoading={showLoading}
+            onSuccess={showSuccess}
             onUpdated={async () => {
               await loadProducts();
+              setSupplementScanId(undefined);
+              setSupplementPreviewUri(undefined);
               replaceView('products');
             }}
             product={selectedProduct}
             role={role}
             scanId={selectedScanId}
+            supplementPreviewUri={supplementPreviewUri}
+            supplementScanId={supplementScanId}
           />
         ) : null}
-        {view !== 'home' && view !== 'camera' ? (
+        {view === 'scan-results' ? (
           <View style={styles.footer}>
             <View style={styles.footerButtonWide}>
-              <Button label="Chụp tiếp" onPress={() => navigate('camera')} />
+              <Button icon="camera-outline" label="Quét sản phẩm khác" onPress={openLookupCamera} />
             </View>
           </View>
         ) : null}
@@ -976,78 +2133,509 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  auth: { flex: 1, gap: 14, justifyContent: 'center', paddingBottom: 32, paddingHorizontal: 22, paddingTop: 28 },
-  authTitle: { color: '#39424e', fontSize: 20, fontWeight: '600' },
-  brand: { color: '#0b5d48', fontSize: 34, fontWeight: '800' },
-  button: { alignItems: 'center', borderRadius: 8, justifyContent: 'center', minHeight: 50, paddingHorizontal: 16, paddingVertical: 12 },
+  auth: { flex: 1, gap: 24, justifyContent: 'center', paddingBottom: 36, paddingHorizontal: 20, paddingTop: 28 },
+  authForm: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, padding: 16 },
+  authHeader: { gap: 8 },
+  authTitle: { color: palette.inkSoft, fontFamily: font.medium, fontSize: 18, lineHeight: 26, maxWidth: 330 },
+  brand: { color: palette.primaryDark, fontFamily: font.extraBold, fontSize: 34, lineHeight: 40 },
+  button: {
+    alignItems: 'center',
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'center',
+    minHeight: 52,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
   buttonCompact: { minHeight: 40, paddingHorizontal: 11, paddingVertical: 8 },
-  button_danger: { backgroundColor: '#b42318' },
-  button_primary: { backgroundColor: '#0b5d48' },
-  button_quiet: { backgroundColor: '#dfe8e4' },
-  buttonText: { color: '#fff', fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  button_danger: { backgroundColor: '#b42318', borderColor: '#b42318' },
+  button_primary: { backgroundColor: palette.primary, borderColor: palette.primary },
+  button_quiet: { backgroundColor: palette.white, borderColor: palette.border },
+  buttonText: { color: palette.white, flexShrink: 1, fontFamily: font.bold, fontSize: 15, lineHeight: 20, textAlign: 'center' },
   camera: { flex: 1 },
-  cameraActions: { alignItems: 'center', flexDirection: 'row', gap: 10, justifyContent: 'space-between', paddingBottom: 8 },
-  cameraHint: { alignSelf: 'center', backgroundColor: 'rgba(19, 25, 32, 0.72)', borderRadius: 8, color: '#fff', fontSize: 16, padding: 12 },
+  cameraActions: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(21, 32, 43, 0.36)',
+    borderRadius: 8,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    padding: 10,
+  },
+  cameraHint: {
+    alignSelf: 'center',
+    backgroundColor: 'rgba(21, 32, 43, 0.8)',
+    borderRadius: 8,
+    gap: 3,
+    maxWidth: 330,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  cameraHintText: { color: '#e6eef3', fontFamily: font.regular, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  cameraHintTitle: { color: palette.white, fontFamily: font.bold, fontSize: 15, lineHeight: 20, textAlign: 'center' },
   cameraOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'space-between', paddingBottom: 18, paddingHorizontal: 16, paddingTop: 18 },
-  cameraPage: { flex: 1 },
-  capturedPhoto: { backgroundColor: '#131920', flex: 1, resizeMode: 'contain' },
+  cameraPage: { backgroundColor: palette.ink, flex: 1 },
+  capturedPhoto: { backgroundColor: palette.ink, flex: 1, resizeMode: 'contain' },
+  categoryAdminActions: { flexDirection: 'row', gap: 7 },
+  categoryAdminInput: { flex: 1, minHeight: 44 },
+  categoryAdminName: { color: palette.ink, flex: 1, fontFamily: font.bold, fontSize: 15, lineHeight: 21 },
+  categoryAdminRow: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    minHeight: 64,
+    padding: 10,
+  },
+  categoryChip: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    height: 40,
+    justifyContent: 'center',
+    minHeight: 38,
+    paddingHorizontal: 11,
+  },
+  categoryChipSelected: { backgroundColor: palette.primarySoft, borderColor: '#c6ded8' },
+  categoryChipText: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 13, lineHeight: 18 },
+  categoryChipTextSelected: { color: palette.primaryDark },
+  categoryFilterHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  categoryFilterList: { alignItems: 'center', gap: 8, paddingBottom: 2 },
+  categoryFilterScroller: { flexGrow: 0, maxHeight: 44 },
+  categoryList: { gap: 8, paddingTop: 10 },
+  categoryRow: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  categoryRowSelected: { backgroundColor: palette.primarySoft, borderColor: '#c6ded8' },
+  categoryText: { color: palette.ink, flex: 1, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
+  categoryTextSelected: { color: palette.primaryDark, fontFamily: font.bold },
   center: { flex: 1, justifyContent: 'center', padding: 20 },
-  disabled: { opacity: 0.55 },
+  createPhotoActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  createPhotoBlock: { gap: 10 },
+  createPhotoPreview: {
+    alignSelf: 'center',
+    aspectRatio: 1,
+    backgroundColor: palette.canvasStrong,
+    borderRadius: 8,
+    height: 220,
+    maxWidth: 260,
+    resizeMode: 'contain',
+    width: '100%',
+  },
+  disabled: { opacity: 0.52 },
+  emptyState: {
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    color: palette.inkSoft,
+    fontFamily: font.medium,
+    fontSize: 14,
+    lineHeight: 20,
+    padding: 16,
+  },
+  eyebrow: { color: palette.primaryDark, fontFamily: font.bold, fontSize: 12, lineHeight: 16, textTransform: 'uppercase' },
   field: { gap: 7, marginBottom: 12 },
-  fieldHelper: { color: '#586574', fontSize: 13, lineHeight: 18 },
-  fieldLabel: { color: '#26313d', fontSize: 14, fontWeight: '700' },
-  footer: { backgroundColor: '#f7f5ef', borderTopColor: '#d8ddd9', borderTopWidth: 1, flexDirection: 'row', gap: 10, paddingBottom: 18, paddingHorizontal: 16, paddingTop: 12 },
+  fieldHelper: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 12, lineHeight: 18 },
+  fieldLabel: { color: '#293946', fontFamily: font.semiBold, fontSize: 13, lineHeight: 18 },
+  footer: {
+    backgroundColor: palette.white,
+    borderTopColor: palette.border,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    paddingBottom: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
   footerButtonWide: { flex: 1 },
-  form: { gap: 2 },
+  form: { gap: 12 },
   formActions: { gap: 10, paddingTop: 4 },
-  iconButton: { alignItems: 'center', backgroundColor: '#dfe8e4', borderRadius: 8, height: 44, justifyContent: 'center', width: 44 },
-  input: { backgroundColor: '#fff', borderColor: '#b9c7c0', borderRadius: 8, borderWidth: 1, color: '#131920', fontSize: 17, minHeight: 52, paddingHorizontal: 13, paddingVertical: 11 },
-  inputMultiline: { minHeight: 92, paddingTop: 13, textAlignVertical: 'top' },
-  historyPrice: { color: '#26313d', fontSize: 15, fontWeight: '700' },
-  historyRow: { backgroundColor: '#fff', borderColor: '#d8ddd9', borderRadius: 8, borderWidth: 1, gap: 4, padding: 10 },
-  matchRank: { color: '#0b5d48', fontWeight: '800', textAlign: 'right' },
+  formBlock: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, padding: 14 },
+  historyPrice: { color: '#293946', fontFamily: font.bold, fontSize: 14, lineHeight: 20 },
+  historyRow: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, gap: 4, padding: 12 },
+  homeHero: { gap: 14 },
+  homeMetrics: { flexDirection: 'row', gap: 10, paddingTop: 6 },
+  iconButton: {
+    alignItems: 'center',
+    backgroundColor: palette.primarySoft,
+    borderColor: '#c6ded8',
+    borderRadius: 8,
+    borderWidth: 1,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  inactivePill: {
+    backgroundColor: '#fff1ea',
+    borderRadius: 8,
+    color: '#934018',
+    fontFamily: font.bold,
+    fontSize: 11,
+    lineHeight: 15,
+    overflow: 'hidden',
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    textAlign: 'center',
+  },
+  input: {
+    backgroundColor: palette.white,
+    borderColor: '#bcc8d0',
+    borderRadius: 8,
+    borderWidth: 1,
+    color: palette.ink,
+    fontFamily: font.medium,
+    fontSize: 16,
+    lineHeight: 22,
+    minHeight: 52,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  inputMultiline: { minHeight: 96, paddingTop: 13, textAlignVertical: 'top' },
+  keyboardArea: { flex: 1, minHeight: 0 },
+  keyboardPage: { paddingBottom: 110 },
+  leadText: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 14, lineHeight: 21 },
+  listContent: { flexGrow: 1, paddingBottom: 24 },
+  listVariantPrice: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 11, lineHeight: 15 },
+  listVariantPrices: { gap: 2, paddingTop: 1 },
+  listLoading: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 10,
+    justifyContent: 'center',
+    minHeight: 120,
+    padding: 16,
+  },
+  loadingScreen: { alignItems: 'center', flex: 1, justifyContent: 'center' },
+  matchRank: { color: palette.primaryDark, fontFamily: font.bold, fontSize: 12, lineHeight: 18, textAlign: 'right' },
+  metric: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, flex: 1, gap: 2, padding: 12 },
+  metricLabel: { color: palette.inkSoft, fontFamily: font.medium, fontSize: 12, lineHeight: 17 },
+  metricValue: { color: palette.ink, fontFamily: font.extraBold, fontSize: 24, lineHeight: 30 },
   moneyInput: { flex: 1, paddingRight: 40 },
   moneyInputShell: { justifyContent: 'center', position: 'relative' },
-  moneySuffix: { color: '#334155', fontSize: 17, fontWeight: '700', position: 'absolute', right: 14 },
-  moneySuggestion: { backgroundColor: '#eef4f1', borderColor: '#c4d8cf', borderRadius: 8, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+  moneySuffix: { color: palette.inkSoft, fontFamily: font.bold, fontSize: 16, lineHeight: 22, position: 'absolute', right: 14 },
+  moneySuggestion: {
+    backgroundColor: palette.primarySoft,
+    borderColor: '#c6ded8',
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
   moneySuggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  moneySuggestionText: { color: '#1d3931', fontSize: 13, fontWeight: '700' },
-  muted: { color: '#586574', fontSize: 14 },
-  page: { flexGrow: 1, gap: 12, paddingBottom: 28, paddingHorizontal: 18, paddingTop: 18 },
+  moneySuggestionText: { color: palette.primaryDark, fontFamily: font.semiBold, fontSize: 12, lineHeight: 16 },
+  muted: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 13, lineHeight: 19 },
+  operationBackdrop: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(21, 32, 43, 0.34)',
+    flex: 1,
+    justifyContent: 'center',
+    padding: 24,
+  },
+  operationMessage: { color: palette.inkSoft, fontFamily: font.medium, fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  operationModal: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 8,
+    maxWidth: 320,
+    minWidth: 250,
+    paddingHorizontal: 20,
+    paddingVertical: 22,
+  },
+  operationTitle: { color: palette.ink, fontFamily: font.extraBold, fontSize: 18, lineHeight: 23 },
+  page: { flexGrow: 1, gap: 14, paddingBottom: 30, paddingHorizontal: 16, paddingTop: 18 },
+  pagination: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4, paddingTop: 4 },
+  paginationText: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 13, lineHeight: 18 },
   pressed: { opacity: 0.82 },
-  priceEditor: { backgroundColor: '#fff', borderColor: '#d8ddd9', borderRadius: 8, borderWidth: 1, gap: 4, padding: 12 },
-  priceHero: { color: '#b93815', fontSize: 42, fontWeight: '900' },
-  priceSmall: { color: '#b93815', fontSize: 18, fontWeight: '800' },
-  primaryAction: { paddingTop: 4 },
-  profileBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(19, 25, 32, 0.12)', zIndex: 4 },
-  profileMenu: { backgroundColor: '#fff', borderColor: '#d8ddd9', borderRadius: 8, borderWidth: 1, elevation: 6, gap: 6, padding: 14, position: 'absolute', right: 16, shadowColor: '#131920', shadowOffset: { height: 5, width: 0 }, shadowOpacity: 0.14, shadowRadius: 14, top: Platform.OS === 'android' ? 84 : 78, width: 280, zIndex: 5 },
-  profileMeta: { color: '#586574', fontSize: 14 },
-  profileTitle: { color: '#131920', fontSize: 16, fontWeight: '800' },
-  productHero: { alignSelf: 'center', aspectRatio: 1, borderRadius: 8, height: 220, resizeMode: 'cover' },
+  priceEditor: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, gap: 2, padding: 14 },
+  priceSmall: { color: palette.accent, fontFamily: font.bold, fontSize: 17, lineHeight: 22 },
+  primaryAction: { paddingTop: 2 },
+  productList: { flex: 1, minHeight: 0 },
+  productListPage: { flex: 1, minHeight: 0 },
+  productDetailPrice: { color: palette.accent, fontFamily: font.extraBold, fontSize: 21, lineHeight: 26, textAlign: 'right' },
+  productDetailPriceBlock: { alignItems: 'flex-end', flexShrink: 0, gap: 1, maxWidth: '45%' },
+  productDetailPriceLabel: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 11, lineHeight: 15 },
+  productDetailSummary: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 12,
+    justifyContent: 'space-between',
+    minHeight: 74,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  productDetailSummaryMain: { flex: 1, gap: 5, minWidth: 0 },
+  productDetailTitle: { color: palette.ink, fontFamily: font.extraBold, fontSize: 18, lineHeight: 23 },
+  productHero: { aspectRatio: 1, backgroundColor: palette.canvasStrong, borderRadius: 8, height: 112, resizeMode: 'cover', width: 112 },
+  productHeroBlank: { backgroundColor: palette.canvasStrong, borderRadius: 8, height: 112, width: 112 },
+  productSummary: { alignItems: 'center', flexDirection: 'row', gap: 14 },
+  productStatusAction: { paddingTop: 2 },
+  profileBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(21, 32, 43, 0.16)', zIndex: 7 },
+  profileMenu: {
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    elevation: 6,
+    gap: 6,
+    padding: 14,
+    position: 'absolute',
+    right: 16,
+    shadowColor: palette.ink,
+    shadowOffset: { height: 5, width: 0 },
+    shadowOpacity: 0.14,
+    shadowRadius: 14,
+    top: Platform.OS === 'android' ? 74 : 68,
+    width: 280,
+    zIndex: 8,
+  },
+  profileMeta: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  profileTitle: { color: palette.ink, fontFamily: font.bold, fontSize: 15, lineHeight: 21 },
   progressBlock: { alignItems: 'center', flexDirection: 'row', gap: 10, width: '100%' },
-  progressFill: { backgroundColor: '#37c693', borderRadius: 999, height: '100%' },
-  progressText: { color: '#fff', fontSize: 13, fontWeight: '800', minWidth: 40, textAlign: 'right' },
+  progressFill: { backgroundColor: '#47d1ac', borderRadius: 999, height: '100%' },
+  progressText: { color: palette.white, fontFamily: font.bold, fontSize: 12, lineHeight: 16, minWidth: 40, textAlign: 'right' },
   progressTrack: { backgroundColor: 'rgba(255, 255, 255, 0.24)', borderRadius: 999, flex: 1, height: 8, overflow: 'hidden' },
-  quietText: { color: '#1d3931' },
-  rolePill: { backgroundColor: '#edf1f8', borderRadius: 8, color: '#365486', overflow: 'hidden', paddingHorizontal: 8, paddingVertical: 4 },
-  row: { alignItems: 'center', backgroundColor: '#fff', borderColor: '#d8ddd9', borderRadius: 8, borderWidth: 1, flexDirection: 'row', gap: 12, marginBottom: 10, minHeight: 86, padding: 10 },
+  quickActions: { gap: 10, paddingTop: 4 },
+  quietText: { color: palette.primaryDark },
+  referenceCard: { flex: 1, gap: 6, minWidth: 0 },
+  referenceDate: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 11, lineHeight: 15 },
+  referenceGrid: { flexDirection: 'row', gap: 10 },
+  referenceHeading: { alignItems: 'baseline', flexDirection: 'row', gap: 10, justifyContent: 'space-between' },
+  referenceImage: { aspectRatio: 1, backgroundColor: palette.canvasStrong, borderRadius: 8, resizeMode: 'cover', width: '100%' },
+  referenceImageBlank: {
+    alignItems: 'center',
+    aspectRatio: 1,
+    backgroundColor: palette.canvasStrong,
+    borderRadius: 8,
+    justifyContent: 'center',
+    width: '100%',
+  },
+  referenceLabel: { color: palette.ink, fontFamily: font.bold, fontSize: 13, lineHeight: 18 },
+  referenceSection: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, gap: 12, padding: 14 },
+  rolePill: {
+    backgroundColor: '#e4edf8',
+    borderRadius: 8,
+    color: '#365486',
+    fontFamily: font.bold,
+    fontSize: 12,
+    lineHeight: 16,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  row: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 10,
+    minHeight: 84,
+    padding: 10,
+  },
   rowText: { flex: 1, gap: 4 },
-  rowTitle: { color: '#131920', fontSize: 17, fontWeight: '700' },
-  scanPreview: { alignSelf: 'center', aspectRatio: 1, borderRadius: 8, height: 300, maxWidth: 340, resizeMode: 'contain', width: '100%' },
-  screenToolbar: { alignItems: 'center', borderBottomColor: '#d8ddd9', borderBottomWidth: 1, flexDirection: 'row', gap: 10, minHeight: 58, paddingHorizontal: 14, paddingVertical: 7 },
-  screenToolbarTitle: { color: '#26313d', flex: 1, fontSize: 15, fontWeight: '800', textAlign: 'center' },
-  searchingPhoto: { alignItems: 'center', alignSelf: 'center', backgroundColor: 'rgba(19, 25, 32, 0.86)', borderRadius: 8, gap: 10, maxWidth: 350, paddingHorizontal: 20, paddingVertical: 18, width: '100%' },
-  searchingText: { color: '#eef4f1', fontSize: 14, textAlign: 'center' },
-  searchingTitle: { color: '#fff', fontSize: 19, fontWeight: '800' },
-  sectionTitle: { color: '#131920', fontSize: 18, fontWeight: '800', marginTop: 6 },
-  shell: { backgroundColor: '#f7f5ef', flex: 1 },
-  shopHeader: { flex: 1, gap: 1 },
-  shopName: { color: '#131920', fontSize: 19, fontWeight: '800' },
-  shutter: { alignItems: 'center', backgroundColor: '#fff', borderRadius: 40, height: 76, justifyContent: 'center', width: 76 },
-  shutterCore: { backgroundColor: '#0b5d48', borderRadius: 29, height: 58, width: 58 },
-  thumb: { backgroundColor: '#e9ece9', borderRadius: 8, height: 64, width: 64 },
-  thumbBlank: { backgroundColor: '#e9ece9', borderRadius: 8, height: 64, width: 64 },
-  title: { color: '#131920', fontSize: 28, fontWeight: '900' },
-  toolbarSpacer: { height: 44, width: 44 },
-  topbar: { alignItems: 'center', borderBottomColor: '#d8ddd9', borderBottomWidth: 1, flexDirection: 'row', gap: 12, justifyContent: 'space-between', paddingBottom: 12, paddingHorizontal: 16, paddingTop: Platform.OS === 'android' ? 18 : 12, zIndex: 6 },
+  rowLabels: { alignItems: 'flex-end', gap: 6, maxWidth: 128 },
+  rowTitle: { color: palette.ink, fontFamily: font.bold, fontSize: 16, lineHeight: 21 },
+  scanResultActions: { flexDirection: 'row', gap: 8, paddingTop: 2 },
+  scanPreview: { alignSelf: 'center', aspectRatio: 1, borderRadius: 8, height: 288, maxWidth: 340, resizeMode: 'contain', width: '100%' },
+  scanSummary: { alignItems: 'center', gap: 10 },
+  screenLead: { gap: 5 },
+  searchBlock: { gap: 5 },
+  searchInput: { color: palette.ink, flex: 1, fontFamily: font.medium, fontSize: 15, lineHeight: 20, minHeight: 42, paddingVertical: 0 },
+  searchInputShell: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: '#bcc8d0',
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    minHeight: 48,
+    paddingHorizontal: 12,
+  },
+  searchMeta: { color: palette.inkSoft, fontFamily: font.medium, fontSize: 12, lineHeight: 16, paddingHorizontal: 2 },
+  searchingPhoto: {
+    alignItems: 'center',
+    alignSelf: 'center',
+    backgroundColor: 'rgba(21, 32, 43, 0.9)',
+    borderRadius: 8,
+    gap: 10,
+    maxWidth: 350,
+    paddingHorizontal: 20,
+    paddingVertical: 18,
+    width: '100%',
+  },
+  searchingText: { color: '#e6eef3', fontFamily: font.regular, fontSize: 13, lineHeight: 19, textAlign: 'center' },
+  searchingTitle: { color: palette.white, fontFamily: font.bold, fontSize: 18, lineHeight: 23 },
+  sectionTitle: { color: palette.ink, fontFamily: font.extraBold, fontSize: 17, lineHeight: 22, marginTop: 6 },
+  selectField: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderColor: '#bcc8d0',
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    minHeight: 52,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  selectMenu: {
+    backgroundColor: palette.white,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  selectMenuContent: { gap: 4, padding: 6 },
+  selectMenuScroll: { maxHeight: 228 },
+  selectOption: {
+    alignItems: 'center',
+    borderRadius: 8,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'space-between',
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  selectOptionSelected: { backgroundColor: palette.primarySoft },
+  selectOptionText: { color: palette.ink, flex: 1, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
+  selectPlaceholder: { color: '#738191' },
+  selectText: { color: palette.ink, flex: 1, fontFamily: font.medium, fontSize: 16, lineHeight: 22 },
+  shell: { backgroundColor: palette.canvas, flex: 1 },
+  shutter: { alignItems: 'center', backgroundColor: palette.white, borderRadius: 40, height: 76, justifyContent: 'center', width: 76 },
+  shutterCore: { backgroundColor: palette.primary, borderRadius: 29, height: 58, width: 58 },
+  statusPill: { alignSelf: 'flex-start', borderRadius: 8, borderWidth: 1, paddingHorizontal: 9, paddingVertical: 5 },
+  statusPill_accent: { backgroundColor: '#fff1ea', borderColor: '#f3c8b1' },
+  statusPill_neutral: { backgroundColor: '#e8eef7', borderColor: '#cdd9ea' },
+  statusPill_primary: { backgroundColor: palette.primarySoft, borderColor: '#c6ded8' },
+  statusPillText: { color: '#365486', fontFamily: font.bold, fontSize: 12, lineHeight: 16 },
+  statusPillTextAccent: { color: '#934018' },
+  supplementCameraBadge: {
+    alignItems: 'center',
+    backgroundColor: palette.primary,
+    borderRadius: 16,
+    bottom: 8,
+    height: 32,
+    justifyContent: 'center',
+    position: 'absolute',
+    right: 8,
+    width: 32,
+  },
+  supplementPhoto: { gap: 10, paddingBottom: 4 },
+  supplementPhotoEmpty: {
+    alignItems: 'center',
+    backgroundColor: palette.canvasStrong,
+    borderRadius: 8,
+    flex: 1,
+    justifyContent: 'center',
+  },
+  supplementPhotoPreview: { borderRadius: 8, height: '100%', resizeMode: 'contain', width: '100%' },
+  supplementPhotoTarget: {
+    alignSelf: 'flex-start',
+    backgroundColor: palette.canvasStrong,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    height: 160,
+    overflow: 'hidden',
+    position: 'relative',
+    width: 160,
+  },
+  thumb: { backgroundColor: palette.canvasStrong, borderRadius: 8, height: 62, width: 62 },
+  thumbBlank: { backgroundColor: palette.canvasStrong, borderRadius: 8, height: 62, width: 62 },
+  title: { color: palette.ink, fontFamily: font.extraBold, fontSize: 27, lineHeight: 33 },
+  topbar: {
+    alignItems: 'center',
+    backgroundColor: palette.white,
+    borderBottomColor: palette.border,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'space-between',
+    paddingBottom: 11,
+    paddingHorizontal: 16,
+    minHeight: 64,
+    paddingTop: Platform.OS === 'android' ? 12 : 9,
+    zIndex: 6,
+  },
+  topbarTitle: { color: palette.ink, flex: 1, fontFamily: font.bold, fontSize: 16, lineHeight: 21, textAlign: 'center' },
+  inlineAction: { flex: 1, minWidth: 0 },
+  variantHeader: { alignItems: 'flex-start', flexDirection: 'row', gap: 10, justifyContent: 'space-between' },
+  variantHeaderText: { flex: 1, gap: 3, minWidth: 0 },
+  variantLabel: { color: palette.ink, flex: 1, fontFamily: font.bold, fontSize: 14, lineHeight: 20 },
+  variantPrice: { color: palette.inkSoft, fontFamily: font.medium, fontSize: 12, lineHeight: 17 },
+  variantPriceRow: {
+    alignItems: 'center',
+    borderTopColor: palette.border,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    paddingTop: 10,
+  },
+  variantPrices: { gap: 1 },
+  variantPriceColumn: { flex: 0.76, minWidth: 0 },
+  variantPriceInput: { textAlign: 'right' },
+  variantRemove: {
+    alignItems: 'center',
+    backgroundColor: palette.canvas,
+    borderColor: palette.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    height: 38,
+    justifyContent: 'center',
+    width: 38,
+  },
+  variantRemoveSlot: { width: 38 },
+  variantRuleColumn: { flex: 1, minWidth: 0 },
+  variantSection: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, gap: 10, padding: 14 },
+  variantTable: { gap: 8, paddingTop: 10 },
+  variantTableHeader: { alignItems: 'center', flexDirection: 'row', gap: 8, paddingHorizontal: 1 },
+  variantTableHeading: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 12, lineHeight: 16 },
+  variantTableInput: {
+    backgroundColor: palette.white,
+    borderColor: '#bcc8d0',
+    borderRadius: 8,
+    borderWidth: 1,
+    color: palette.ink,
+    fontFamily: font.medium,
+    fontSize: 14,
+    height: 42,
+    lineHeight: 19,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  variantTableRow: { alignItems: 'center', flexDirection: 'row', gap: 8 },
 });
