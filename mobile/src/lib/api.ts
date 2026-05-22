@@ -65,6 +65,35 @@ async function retryTransient<T>(run: () => Promise<T>, retries = 1) {
   throw lastError;
 }
 
+async function optimizeWebScanBlob(blob: Blob) {
+  if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return blob;
+  }
+
+  let bitmap: ImageBitmap | undefined;
+  try {
+    bitmap = await createImageBitmap(blob);
+    const maxEdge = 1600;
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) {
+      return blob;
+    }
+
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve) => {
+      canvas.toBlob((nextBlob) => resolve(nextBlob ?? blob), 'image/jpeg', 0.9);
+    });
+  } catch {
+    return blob;
+  } finally {
+    bitmap?.close();
+  }
+}
+
 export async function scanProduct(shopId: string, imageUri: string) {
   const payload = new FormData();
   payload.append('shopId', shopId);
@@ -74,7 +103,7 @@ export async function scanProduct(shopId: string, imageUri: string) {
     if (!image.ok) {
       throw new Error('Không đọc được ảnh vừa chụp.');
     }
-    const blob = await image.blob();
+    const blob = await optimizeWebScanBlob(await image.blob());
     payload.append('image', blob, 'scan.jpg');
   } else {
     payload.append('image', {

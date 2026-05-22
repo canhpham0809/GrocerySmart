@@ -41,7 +41,24 @@ type PriceVariantRow = {
   selling_price: number | string;
 };
 
+type VisualMatch = {
+  imageUrl: string | null;
+  name: string;
+  price: number;
+  productId: string;
+  similarity: number;
+};
+
+type VisualMatchRpcRow = {
+  image_url: string | null;
+  name: string;
+  product_id: string;
+  selling_price: number | string;
+  similarity: number | string;
+};
+
 let visualExtractor: Promise<unknown> | undefined;
+let visualRpcAvailable = true;
 
 function normalize(values: number[]) {
   const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0)) || 1;
@@ -102,59 +119,7 @@ export async function embedVisualImage(image: Buffer) {
   return asDatabaseVector(Array.from(features.data as Float32Array));
 }
 
-export async function findVisualMatches(shopId: string, query: number[], matchCount: number, threshold: number) {
-  const { data, error } = await admin
-    .from('product_embeddings')
-    .select(
-      'product_id, product_image_id, embedding, products!inner(id, name, selling_price, main_image_url), product_images(cropped_image_url, original_image_url)',
-    )
-    .eq('shop_id', shopId)
-    .eq('model_name', VISUAL_MODEL_NAME)
-    .limit(1200);
-
-  if (error) {
-    throw error;
-  }
-
-  const bestByProduct = new Map<
-    string,
-    {
-      imageUrl: string | null;
-      name: string;
-      price: number;
-      productId: string;
-      similarity: number;
-    }
-  >();
-
-  for (const row of (data ?? []) as unknown as VisualEmbeddingRow[]) {
-    const product = Array.isArray(row.products) ? row.products[0] : row.products;
-    const image = Array.isArray(row.product_images) ? row.product_images[0] : row.product_images;
-    if (!product) {
-      continue;
-    }
-
-    const similarity = cosine(query, parseVector(row.embedding));
-    if (similarity < threshold) {
-      continue;
-    }
-
-    const current = bestByProduct.get(product.id);
-    if (!current || similarity > current.similarity) {
-      bestByProduct.set(product.id, {
-        imageUrl: product.main_image_url ?? image?.cropped_image_url ?? image?.original_image_url ?? null,
-        name: product.name,
-        price: Number(product.selling_price),
-        productId: product.id,
-        similarity,
-      });
-    }
-  }
-
-  const matches = [...bestByProduct.values()]
-    .sort((left, right) => right.similarity - left.similarity)
-    .slice(0, matchCount);
-
+async function addPriceVariants(matches: VisualMatch[]) {
   if (!matches.length) {
     return [];
   }
@@ -189,4 +154,87 @@ export async function findVisualMatches(shopId: string, query: number[], matchCo
     ...match,
     priceVariants: variantsByProduct.get(match.productId) ?? [],
   }));
+}
+
+async function findVisualMatchesWithRpc(shopId: string, query: number[], matchCount: number, threshold: number) {
+  if (!visualRpcAvailable) {
+    return undefined;
+  }
+
+  const { data, error } = await admin.rpc('match_visual_product_embeddings', {
+    embedding_model_name: VISUAL_MODEL_NAME,
+    match_count: matchCount,
+    match_threshold: threshold,
+    query_embedding: query,
+    target_shop_id: shopId,
+  });
+
+  if (error) {
+    visualRpcAvailable = false;
+    console.warn('Visual vector RPC unavailable; using in-process lookup.', error.message);
+    return undefined;
+  }
+
+  return ((data ?? []) as VisualMatchRpcRow[]).map((match) => ({
+    imageUrl: match.image_url,
+    name: match.name,
+    price: Number(match.selling_price),
+    productId: match.product_id,
+    similarity: Number(match.similarity),
+  }));
+}
+
+async function findVisualMatchesInProcess(shopId: string, query: number[], matchCount: number, threshold: number) {
+  const { data, error } = await admin
+    .from('product_embeddings')
+    .select(
+      'product_id, product_image_id, embedding, products!inner(id, name, selling_price, main_image_url), product_images(cropped_image_url, original_image_url)',
+    )
+    .eq('shop_id', shopId)
+    .eq('model_name', VISUAL_MODEL_NAME)
+    .limit(1200);
+
+  if (error) {
+    throw error;
+  }
+
+  const bestByProduct = new Map<
+    string,
+    VisualMatch
+  >();
+
+  for (const row of (data ?? []) as unknown as VisualEmbeddingRow[]) {
+    const product = Array.isArray(row.products) ? row.products[0] : row.products;
+    const image = Array.isArray(row.product_images) ? row.product_images[0] : row.product_images;
+    if (!product) {
+      continue;
+    }
+
+    const similarity = cosine(query, parseVector(row.embedding));
+    if (similarity < threshold) {
+      continue;
+    }
+
+    const current = bestByProduct.get(product.id);
+    if (!current || similarity > current.similarity) {
+      bestByProduct.set(product.id, {
+        imageUrl: product.main_image_url ?? image?.cropped_image_url ?? image?.original_image_url ?? null,
+        name: product.name,
+        price: Number(product.selling_price),
+        productId: product.id,
+        similarity,
+      });
+    }
+  }
+
+  const matches = [...bestByProduct.values()]
+    .sort((left, right) => right.similarity - left.similarity)
+    .slice(0, matchCount);
+
+  return matches;
+}
+
+export async function findVisualMatches(shopId: string, query: number[], matchCount: number, threshold: number) {
+  const rpcMatches = await findVisualMatchesWithRpc(shopId, query, matchCount, threshold);
+  return addPriceVariants(rpcMatches ?? await findVisualMatchesInProcess(shopId, query, matchCount, threshold));
 }

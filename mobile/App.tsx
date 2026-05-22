@@ -457,6 +457,42 @@ function ShopSetup({ onReady }: { onReady: () => Promise<void> }) {
   );
 }
 
+function captureWebCameraPhoto() {
+  return new Promise<string | undefined>((resolve) => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') {
+      resolve(undefined);
+      return;
+    }
+
+    const input = document.createElement('input');
+    let settled = false;
+    const finish = (uri?: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.removeEventListener('focus', handleFocus);
+      input.remove();
+      resolve(uri);
+    };
+    const handleFocus = () => window.setTimeout(() => finish(), 4000);
+
+    input.accept = 'image/*';
+    input.capture = 'environment';
+    input.type = 'file';
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    input.addEventListener('cancel', () => finish());
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      finish(file ? URL.createObjectURL(file) : undefined);
+    });
+    window.addEventListener('focus', handleFocus);
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
 function CameraScreen({
   onBack,
   onScan,
@@ -493,35 +529,42 @@ function CameraScreen({
   }, [busy, capturedUri]);
 
   async function capture() {
-    if (!cameraRef.current || !cameraReady) {
+    const webCapture = Platform.OS === 'web';
+    if (!webCapture && (!cameraRef.current || !cameraReady)) {
       Alert.alert('Camera chua san sang', 'Doi camera mo xong roi chup lai.');
       return;
     }
 
     setBusy(true);
     setSearchProgress(4);
+    let photoUri: string | undefined;
     try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.45 });
-      if (photo?.uri) {
+      photoUri = webCapture
+        ? await captureWebCameraPhoto()
+        : (await cameraRef.current?.takePictureAsync({ quality: 0.45 }))?.uri;
+      if (photoUri) {
         setCameraReady(false);
-        setCapturedUri(photo.uri);
-        await onScan(photo.uri);
+        setCapturedUri(photoUri);
+        await onScan(photoUri);
         setSearchProgress(100);
       }
     } catch (error) {
       Alert.alert('Khong chup duoc anh', (error as Error).message);
     } finally {
+      if (webCapture && photoUri?.startsWith('blob:')) {
+        URL.revokeObjectURL(photoUri);
+      }
       setBusy(false);
       setCapturedUri(undefined);
       setSearchProgress(0);
     }
   }
 
-  if (!permission) {
+  if (Platform.OS !== 'web' && !permission) {
     return <ActivityIndicator style={styles.center} />;
   }
 
-  if (!permission.granted) {
+  if (Platform.OS !== 'web' && !permission?.granted) {
     return (
       <View style={styles.page}>
         <ScreenLead
@@ -541,6 +584,10 @@ function CameraScreen({
     <View style={styles.cameraPage}>
       {capturedUri ? (
         <Image source={{ uri: capturedUri }} style={styles.capturedPhoto} />
+      ) : Platform.OS === 'web' ? (
+        <View style={styles.webCameraSurface}>
+          <Ionicons color={palette.white} name="camera-outline" size={52} />
+        </View>
       ) : (
         <CameraView
           enableTorch={torch}
@@ -567,15 +614,23 @@ function CameraScreen({
         ) : <View />}
         <View style={styles.cameraActions}>
           <IconButton accessibilityLabel="Quay lại" disabled={busy} icon="arrow-back" onPress={onBack} />
-          <Pressable disabled={busy || !cameraReady} onPress={capture} style={[styles.shutter, !cameraReady && styles.disabled]}>
+          <Pressable
+            disabled={busy || (Platform.OS !== 'web' && !cameraReady)}
+            onPress={capture}
+            style={[styles.shutter, Platform.OS !== 'web' && !cameraReady && styles.disabled]}
+          >
             {busy ? <ActivityIndicator color="#fff" /> : <View style={styles.shutterCore} />}
           </Pressable>
-          <IconButton
-            accessibilityLabel={torch ? 'Tắt đèn' : 'Bật đèn'}
-            disabled={busy}
-            icon={torch ? 'flash' : 'flash-outline'}
-            onPress={() => setTorch((value) => !value)}
-          />
+          {Platform.OS === 'web' ? (
+            <View style={styles.cameraControlSpacer} />
+          ) : (
+            <IconButton
+              accessibilityLabel={torch ? 'Tắt đèn' : 'Bật đèn'}
+              disabled={busy}
+              icon={torch ? 'flash' : 'flash-outline'}
+              onPress={() => setTorch((value) => !value)}
+            />
+          )}
         </View>
       </View>
     </View>
@@ -2164,6 +2219,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 10,
   },
+  cameraControlSpacer: { height: 44, width: 44 },
   cameraHint: {
     alignSelf: 'center',
     backgroundColor: 'rgba(21, 32, 43, 0.8)',
@@ -2638,4 +2694,5 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   variantTableRow: { alignItems: 'center', flexDirection: 'row', gap: 8 },
+  webCameraSurface: { alignItems: 'center', backgroundColor: '#0e151c', flex: 1, justifyContent: 'center' },
 });

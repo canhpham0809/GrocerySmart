@@ -536,6 +536,7 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
     console.info('scan.completed', {
       embeddingMs: Math.round(embeddingAt - previewAt),
       cropMs: Math.round(croppedAt - preparedAt),
+      matchMs: Math.round(finishedAt - embeddingAt),
       visualLookupMs: Math.round(finishedAt - previewAt),
       prepareMs: Math.round(preparedAt - startedAt),
       previewMs: Math.round(previewAt - croppedAt),
