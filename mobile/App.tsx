@@ -543,6 +543,7 @@ function CameraScreen({
         <Image source={{ uri: capturedUri }} style={styles.capturedPhoto} />
       ) : (
         <CameraView
+          autofocus={Platform.OS === 'web' ? 'on' : undefined}
           enableTorch={torch}
           onCameraReady={() => setCameraReady(true)}
           onMountError={(event) => Alert.alert('Khong mo duoc camera', event.message)}
