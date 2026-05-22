@@ -40,7 +40,7 @@ Fill the root `.env` file before running the app. `mobile/app.config.js` and the
 | `GEMINI_VISION_MODEL` | server | yes | Gemini image-understanding model kept for the non-realtime Gemini helper path. Default: `gemini-2.5-flash-lite`. |
 | `GEMINI_EMBEDDING_MODEL` | server | yes | Gemini embedding model. Default: `gemini-embedding-001`. |
 | `GEMINI_EMBEDDING_DIMENSIONS` | server/schema | yes | Vector size. Keep it at `768` unless you also update `supabase/schema.sql`. |
-| `SCAN_MATCH_COUNT` | server | no | Number of suggested matches. Default: `5`. |
+| `SCAN_MATCH_COUNT` | server | no | Number of suggested matches. Default: `3`. |
 | `SCAN_MATCH_THRESHOLD` | server | no | Minimum raw visual similarity kept for a scan suggestion. Default: `0.45`. |
 | `HIGH_CONFIDENCE_THRESHOLD` | server | no | Raw visual similarity threshold used to classify a likely top match in the UI. Default: `0.9`. |
 
@@ -87,7 +87,7 @@ Use a Docker Space for the `server/` API. This repository includes a root `Docke
    - `GEMINI_VISION_MODEL=gemini-2.5-flash-lite`
    - `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`
    - `GEMINI_EMBEDDING_DIMENSIONS=768`
-   - `SCAN_MATCH_COUNT=5`
+   - `SCAN_MATCH_COUNT=3`
    - `SCAN_MATCH_THRESHOLD=0.45`
    - `HIGH_CONFIDENCE_THRESHOLD=0.9`
 6. Wait for the Space build to finish, then test `/health` on the public Space URL.

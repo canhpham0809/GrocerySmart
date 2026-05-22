@@ -491,7 +491,7 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
     const embedding = await embedVisualImage(itemPreview);
     const embeddingAt = performance.now();
 
-    const { data: scan, error: scanError } = await admin
+    const scanInsert = admin
       .from('scan_events')
       .insert({
         bounding_box: [50, 50, 950, 950],
@@ -501,7 +501,15 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
         user_id: user.id,
       })
       .select('id')
-      .single();
+      .single()
+      .then((result) => ({ ...result, finishedAt: performance.now() }));
+    const matchLookup = findVisualMatches(
+      shopId,
+      embedding,
+      config.SCAN_MATCH_COUNT,
+      config.SCAN_MATCH_THRESHOLD,
+    ).then((results) => ({ finishedAt: performance.now(), results }));
+    const [{ data: scan, error: scanError, finishedAt: scanFinishedAt }, match] = await Promise.all([scanInsert, matchLookup]);
     if (scanError) {
       throw scanError;
     }
@@ -513,15 +521,25 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
     });
     pruneTemporaryScanAssets();
 
-    const results = await findVisualMatches(
-      shopId,
-      embedding,
-      config.SCAN_MATCH_COUNT,
-      config.SCAN_MATCH_THRESHOLD,
-    );
-    const finishedAt = performance.now();
+    const finishedAt = Math.max(scanFinishedAt, match.finishedAt);
+    const results = match.results;
     const best = results[0]?.similarity ?? 0;
+    const serverTimings = {
+      crop: Math.round(croppedAt - preparedAt),
+      embedding: Math.round(embeddingAt - previewAt),
+      match: Math.round(match.finishedAt - embeddingAt),
+      prepare: Math.round(preparedAt - startedAt),
+      preview: Math.round(previewAt - croppedAt),
+      scanWrite: Math.round(scanFinishedAt - embeddingAt),
+      total: Math.round(finishedAt - startedAt),
+    };
 
+    response.setHeader(
+      'Server-Timing',
+      Object.entries(serverTimings)
+        .map(([name, duration]) => `${name};dur=${duration}`)
+        .join(', '),
+    );
     response.status(201).json({
       analysis: {
         label: 'Sản phẩm giữa khung hình',
@@ -534,13 +552,14 @@ app.post('/api/scans', upload.single('image'), async (request, response, next) =
       scanId: scan.id,
     });
     console.info('scan.completed', {
-      embeddingMs: Math.round(embeddingAt - previewAt),
-      cropMs: Math.round(croppedAt - preparedAt),
-      matchMs: Math.round(finishedAt - embeddingAt),
+      cropMs: serverTimings.crop,
+      embeddingMs: serverTimings.embedding,
+      matchMs: serverTimings.match,
+      prepareMs: serverTimings.prepare,
+      previewMs: serverTimings.preview,
+      scanWriteMs: serverTimings.scanWrite,
+      totalMs: serverTimings.total,
       visualLookupMs: Math.round(finishedAt - previewAt),
-      prepareMs: Math.round(preparedAt - startedAt),
-      previewMs: Math.round(previewAt - croppedAt),
-      totalMs: Math.round(finishedAt - startedAt),
     });
   } catch (error) {
     next(error);

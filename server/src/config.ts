@@ -14,7 +14,7 @@ const schema = z.object({
   GEMINI_VISION_MODEL: z.string().default('gemini-2.5-flash-lite'),
   HIGH_CONFIDENCE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.9),
   PORT: z.coerce.number().int().positive().default(4000),
-  SCAN_MATCH_COUNT: z.coerce.number().int().min(1).max(10).default(5),
+  SCAN_MATCH_COUNT: z.coerce.number().int().min(1).max(10).default(3),
   SCAN_MATCH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.45),
   SUPABASE_SECRET_KEY: z.string().min(1),
   SUPABASE_STORAGE_BUCKET: z.string().default('product-images'),
