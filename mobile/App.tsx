@@ -10,13 +10,14 @@ import {
 import { useFonts } from 'expo-font';
 import type { Session } from '@supabase/supabase-js';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, type MutableRefObject, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   BackHandler,
   FlatList,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -56,6 +57,19 @@ const font = {
   regular: 'Inter_400Regular',
   semiBold: 'Inter_600SemiBold',
 };
+
+const KeyboardScrollContext = createContext<(offset: number) => void>(() => {});
+
+function useKeyboardScrollTo(focusScrollY?: number) {
+  const scrollTo = useContext(KeyboardScrollContext);
+
+  return () => {
+    if (focusScrollY === undefined) {
+      return;
+    }
+    scrollTo(focusScrollY);
+  };
+}
 
 const formatPrice = (value: number) =>
   new Intl.NumberFormat('vi-VN', {
@@ -142,30 +156,37 @@ function Field({
   label,
   onChangeText,
   placeholder,
+  required = false,
   value,
   keyboardType = 'default',
   secureTextEntry = false,
   helper,
   multiline = false,
+  focusScrollY,
 }: {
+  focusScrollY?: number;
   helper?: string;
   keyboardType?: 'default' | 'email-address' | 'numeric';
   label: string;
   multiline?: boolean;
   onChangeText: (value: string) => void;
   placeholder?: string;
+  required?: boolean;
   secureTextEntry?: boolean;
   value: string;
 }) {
+  const handleFocus = useKeyboardScrollTo(focusScrollY);
+
   return (
     <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <RequiredLabel label={label} required={required} />
       <TextInput
         autoCapitalize={keyboardType === 'email-address' ? 'none' : 'sentences'}
         autoCorrect={keyboardType !== 'email-address' && !secureTextEntry}
         keyboardType={keyboardType}
         multiline={multiline}
         onChangeText={onChangeText}
+        onFocus={handleFocus}
         placeholder={placeholder}
         placeholderTextColor="#738191"
         secureTextEntry={secureTextEntry}
@@ -177,23 +198,48 @@ function Field({
   );
 }
 
+function RequiredLabel({
+  label,
+  required = false,
+  variant = 'field',
+}: {
+  label: string;
+  required?: boolean;
+  variant?: 'field' | 'section';
+}) {
+  return (
+    <View style={styles.requiredLabelRow}>
+      <Text style={variant === 'section' ? styles.sectionTitle : styles.fieldLabel}>{label}</Text>
+      {required ? <Text style={[styles.requiredMark, variant === 'section' && styles.requiredMarkSection]}>*</Text> : null}
+    </View>
+  );
+}
+
 function CategorySelect({
   categories,
+  focusScrollY,
   onChange,
+  required = false,
   value,
 }: {
   categories: ProductCategory[];
+  focusScrollY?: number;
   onChange: (category: string) => void;
+  required?: boolean;
   value: string;
 }) {
   const [open, setOpen] = useState(false);
+  const handleFocus = useKeyboardScrollTo(focusScrollY);
 
   return (
     <View style={styles.field}>
-      <Text style={styles.fieldLabel}>Danh mục</Text>
+      <RequiredLabel label="Danh mục" required={required} />
       <Pressable
         accessibilityRole="button"
-        onPress={() => setOpen((current) => !current)}
+        onPress={() => {
+          handleFocus();
+          setOpen((current) => !current);
+        }}
         style={({ pressed }) => [styles.selectField, pressed && styles.pressed]}
       >
         <Text numberOfLines={1} style={[styles.selectText, !value && styles.selectPlaceholder]}>
@@ -234,26 +280,32 @@ function CategorySelect({
 }
 
 function MoneyField({
+  focusScrollY,
   label,
   onChangeText,
+  required = false,
   value,
 }: {
+  focusScrollY?: number;
   label: string;
   onChangeText: (value: string) => void;
+  required?: boolean;
   value: string;
 }) {
   const amount = parseMoneyInput(value);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const handleFocus = useKeyboardScrollTo(focusScrollY);
   const quickAmounts = Number.isFinite(amount) && amount > 0
     ? [...new Set([amount * 100, amount * 1000, amount * 10000])]
     : [];
 
   return (
     <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <RequiredLabel label={label} required={required} />
       <View style={styles.moneyInputShell}>
         <TextInput
           keyboardType="numeric"
+          onFocus={handleFocus}
           onChangeText={(nextValue) => {
             setShowSuggestions(true);
             onChangeText(formatMoneyInput(nextValue));
@@ -277,6 +329,7 @@ function MoneyField({
               onPress={() => {
                 setShowSuggestions(false);
                 onChangeText(formatMoneyInput(quickAmount));
+                Keyboard.dismiss();
               }}
               style={({ pressed }) => [styles.moneySuggestion, pressed && styles.pressed]}
             >
@@ -289,24 +342,95 @@ function MoneyField({
   );
 }
 
-function KeyboardSafeScrollView({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+function variantDraftsComplete(variants: Array<{ label: string; price: string }>) {
+  return variants.every((variant) => variant.label.trim() && Number.isFinite(parseMoneyInput(variant.price)));
+}
+
+function VariantDraftRow({
+  focusBase,
+  inputRef,
+  index,
+  onLabel,
+  onPrice,
+  onRemove,
+  variant,
+}: {
+  focusBase: number;
+  index: number;
+  inputRef?: (input: TextInput | null) => void;
+  onLabel: (label: string) => void;
+  onPrice: (price: string) => void;
+  onRemove: () => void;
+  variant: { label: string; price: string };
+}) {
+  const scrollToFocused = useContext(KeyboardScrollContext);
+  const focusOffset = focusBase + index * 58;
+  const handleFocus = () => scrollToFocused(focusOffset);
+
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 74 : 0}
-      style={styles.keyboardArea}
-    >
-      <ScrollView
-        automaticallyAdjustKeyboardInsets
-        contentContainerStyle={[styles.page, styles.keyboardPage]}
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        keyboardShouldPersistTaps="handled"
-        nestedScrollEnabled
+    <View style={styles.variantTableRow}>
+      <TextInput
+        ref={inputRef}
+        scrollEnabled={false}
+        onChangeText={onLabel}
+        onFocus={handleFocus}
+        onPressIn={handleFocus}
+        placeholder="500ml"
+        placeholderTextColor="#738191"
+        style={[styles.variantTableInput, styles.variantRuleColumn]}
+        value={variant.label}
+      />
+      <TextInput
+        keyboardType="numeric"
+        scrollEnabled={false}
+        onChangeText={onPrice}
+        onFocus={handleFocus}
+        onPressIn={handleFocus}
+        placeholder="0"
+        placeholderTextColor="#738191"
+        style={[styles.variantTableInput, styles.variantPriceColumn, styles.variantPriceInput]}
+        value={variant.price}
+      />
+      <Pressable
+        accessibilityLabel={`Bỏ quy cách ${index + 1}`}
+        onPress={onRemove}
+        style={({ pressed }) => [styles.variantRemove, pressed && styles.pressed]}
       >
-        {children}
-      </ScrollView>
-      {footer}
-    </KeyboardAvoidingView>
+        <Ionicons color={palette.inkSoft} name="close" size={18} />
+      </Pressable>
+    </View>
+  );
+}
+
+function KeyboardSafeScrollView({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+  const scrollRef = useRef<ScrollView>(null);
+
+  function scrollToFocused(offset: number) {
+    setTimeout(() => {
+      scrollRef.current?.scrollTo({ animated: true, y: offset });
+    }, Platform.OS === 'android' ? 280 : 140);
+  }
+
+  return (
+    <KeyboardScrollContext.Provider value={scrollToFocused}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 54 : -72}
+        style={styles.keyboardArea}
+      >
+        <ScrollView
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={[styles.page, styles.keyboardPage]}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          ref={scrollRef}
+        >
+          {children}
+        </ScrollView>
+        {footer}
+      </KeyboardAvoidingView>
+    </KeyboardScrollContext.Provider>
   );
 }
 
@@ -504,7 +628,7 @@ function CameraScreen({
     setBusy(true);
     setSearchProgress(4);
     try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.45 });
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.36 });
       if (photo?.uri) {
         setCameraReady(false);
         setCapturedUri(photo.uri);
@@ -614,13 +738,8 @@ function ProductForm({
   const [price, setPrice] = useState(initial?.selling_price === undefined ? '' : formatMoneyInput(initial.selling_price));
   const [category, setCategory] = useState(initial?.category ?? '');
   const [variantDrafts, setVariantDrafts] = useState<Array<{ label: string; price: string }>>([]);
+  const variantInputRefs = useRef<Array<TextInput | null>>([]);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!category && categories.length) {
-      setCategory(categories[0].name);
-    }
-  }, [categories, category]);
 
   useEffect(() => {
     onBusyChange?.(busy);
@@ -638,8 +757,8 @@ function ProductForm({
         label: variant.label.trim(),
         sellingPrice: parseMoneyInput(variant.price),
       }));
-    if (!name.trim() || !Number.isFinite(sellingPrice)) {
-      Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm và giá bán hợp lệ.');
+    if (!name.trim() || !Number.isFinite(sellingPrice) || !category.trim()) {
+      Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm, giá bán hợp lệ và chọn danh mục.');
       return;
     }
     if (priceVariants.some((variant) => !variant.label || !Number.isFinite(variant.sellingPrice))) {
@@ -650,7 +769,7 @@ function ProductForm({
     setBusy(true);
     try {
       await onSubmit({
-        category: category.trim() || undefined,
+        category: category.trim(),
         name: name.trim(),
         priceVariants,
         sellingPrice,
@@ -664,14 +783,23 @@ function ProductForm({
     actionRef.current = save;
   }
 
+  function addVariantDraft() {
+    if (!variantDraftsComplete(variantDrafts)) {
+      Alert.alert('Thiếu giá theo quy cách', 'Nhập đủ quy cách và giá của các dòng hiện tại trước khi thêm dòng mới.');
+      return;
+    }
+
+    const nextIndex = variantDrafts.length;
+    setVariantDrafts((current) => [...current, { label: '', price: '' }]);
+    setTimeout(() => variantInputRefs.current[nextIndex]?.focus(), 80);
+  }
+
   return (
     <View style={styles.form}>
       <View style={styles.formBlock}>
-        <Field label="Tên sản phẩm" onChangeText={setName} placeholder="Ví dụ: Sữa tươi ít đường" value={name} />
-        <MoneyField label="Giá bán" onChangeText={setPrice} value={price} />
-      </View>
-      <View style={styles.formBlock}>
-        <CategorySelect categories={categories} onChange={setCategory} value={category} />
+        <Field focusScrollY={120} label="Tên sản phẩm" onChangeText={setName} placeholder="Ví dụ: Sữa tươi ít đường" required value={name} />
+        <MoneyField focusScrollY={190} label="Giá bán" onChangeText={setPrice} required value={price} />
+        <CategorySelect categories={categories} focusScrollY={250} onChange={setCategory} required value={category} />
       </View>
       <View style={styles.formBlock}>
         <View style={styles.variantHeader}>
@@ -683,7 +811,7 @@ function ProductForm({
               compact
               icon="add"
               label="Thêm"
-              onPress={() => setVariantDrafts((current) => [...current, { label: '', price: '' }])}
+              onPress={addVariantDraft}
               tone="quiet"
             />
           ) : null}
@@ -696,32 +824,18 @@ function ProductForm({
               <View style={styles.variantRemoveSlot} />
             </View>
             {variantDrafts.map((variant, index) => (
-              <View key={`variant-${index}`} style={styles.variantTableRow}>
-                <TextInput
-                  scrollEnabled={false}
-                  onChangeText={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
-                  placeholder="500ml"
-                  placeholderTextColor="#738191"
-                  style={[styles.variantTableInput, styles.variantRuleColumn]}
-                  value={variant.label}
-                />
-                <TextInput
-                  keyboardType="numeric"
-                  scrollEnabled={false}
-                  onChangeText={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
-                  placeholder="0"
-                  placeholderTextColor="#738191"
-                  style={[styles.variantTableInput, styles.variantPriceColumn, styles.variantPriceInput]}
-                  value={variant.price}
-                />
-                <Pressable
-                  accessibilityLabel={`Bỏ quy cách ${index + 1}`}
-                  onPress={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
-                  style={({ pressed }) => [styles.variantRemove, pressed && styles.pressed]}
-                >
-                  <Ionicons color={palette.inkSoft} name="close" size={18} />
-                </Pressable>
-              </View>
+              <VariantDraftRow
+                focusBase={360}
+                index={index}
+                inputRef={(input) => {
+                  variantInputRefs.current[index] = input;
+                }}
+                key={`variant-${index}`}
+                onLabel={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
+                onPrice={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
+                onRemove={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
+                variant={variant}
+              />
             ))}
           </View>
         ) : null}
@@ -814,6 +928,7 @@ function ProductList({
       <FlatList
         contentContainerStyle={styles.listContent}
         data={products}
+        initialNumToRender={8}
         keyboardShouldPersistTaps="handled"
         keyExtractor={(item) => item.id}
         ListEmptyComponent={loading ? (
@@ -844,7 +959,11 @@ function ProductList({
             </View>
           </Pressable>
         )}
+        maxToRenderPerBatch={8}
+        removeClippedSubviews={Platform.OS !== 'web'}
         style={styles.productList}
+        updateCellsBatchingPeriod={80}
+        windowSize={5}
       />
       {pageCount > 1 ? (
         <View style={styles.pagination}>
@@ -1007,11 +1126,11 @@ function ScanResults({
         />
       </View>
       {scan.results.slice(0, 3).map((item, index) => (
-        <Pressable key={item.productId} onPress={() => onPick(item)} style={styles.row}>
-          {item.imageUrl ? <Image source={{ uri: item.imageUrl }} style={styles.thumb} /> : <View style={styles.thumbBlank} />}
-          <View style={styles.rowText}>
-            <Text style={styles.rowTitle}>{item.name}</Text>
-            <Text style={styles.priceSmall}>{formatPrice(item.price)}</Text>
+        <Pressable key={item.productId} onPress={() => onPick(item)} style={[styles.row, styles.scanCandidateRow]}>
+          {item.imageUrl ? <Image source={{ uri: item.imageUrl }} style={styles.scanThumb} /> : <View style={styles.scanThumbBlank} />}
+          <View style={styles.scanCandidateText}>
+            <Text numberOfLines={1} style={styles.scanCandidateTitle}>{item.name}</Text>
+            <Text style={styles.scanCandidatePrice}>{formatPrice(item.price)}</Text>
             {item.priceVariants?.length ? (
               <View style={styles.variantPrices}>
                 {item.priceVariants.map((variant) => (
@@ -1022,7 +1141,7 @@ function ScanResults({
               </View>
             ) : null}
           </View>
-          <Text style={styles.matchRank}>{index === 0 ? 'Gần nhất' : `Gợi ý ${index + 1}`}</Text>
+          <Text style={styles.scanMatchRank}>{index === 0 ? 'Gần nhất' : `Gợi ý ${index + 1}`}</Text>
         </Pressable>
       ))}
       <View style={styles.scanResultActions}>
@@ -1076,6 +1195,7 @@ function PriceScreen({
   const [referencesLoading, setReferencesLoading] = useState(true);
   const [priceVariants, setPriceVariants] = useState<PriceVariant[]>([]);
   const [variantDrafts, setVariantDrafts] = useState<Array<{ id?: string; label: string; price: string }>>([]);
+  const variantInputRefs = useRef<Array<TextInput | null>>([]);
   const [history, setHistory] = useState<Array<{
     changed_at: string;
     id: string;
@@ -1184,8 +1304,8 @@ function PriceScreen({
         label: variant.label.trim(),
         sellingPrice: parseMoneyInput(variant.price),
       }));
-    if (!name.trim() || !Number.isFinite(sellingPrice)) {
-      Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm và giá bán hợp lệ.');
+    if (!name.trim() || !Number.isFinite(sellingPrice) || !category.trim()) {
+      Alert.alert('Thiếu dữ liệu', 'Nhập tên sản phẩm, giá bán hợp lệ và chọn danh mục.');
       return;
     }
     if (nextVariants.some((variant) => !variant.label || !Number.isFinite(variant.sellingPrice))) {
@@ -1197,7 +1317,7 @@ function PriceScreen({
     onLoading('Đang lưu thay đổi sản phẩm...');
     try {
       await updateProduct(product.id, {
-        category: category || undefined,
+        category: category.trim(),
         name: name.trim(),
         priceVariants: nextVariants,
         scanId: supplementScanId,
@@ -1233,6 +1353,17 @@ function PriceScreen({
     await onUpdated();
   }
 
+  function addVariantDraft() {
+    if (!variantDraftsComplete(variantDrafts)) {
+      Alert.alert('Thiếu giá theo quy cách', 'Nhập đủ quy cách và giá của các dòng hiện tại trước khi thêm dòng mới.');
+      return;
+    }
+
+    const nextIndex = variantDrafts.length;
+    setVariantDrafts((current) => [...current, { label: '', price: '' }]);
+    setTimeout(() => variantInputRefs.current[nextIndex]?.focus(), 80);
+  }
+
   return (
     <KeyboardSafeScrollView
       footer={role === 'owner' ? (
@@ -1257,8 +1388,8 @@ function PriceScreen({
       </View>
       <View style={styles.referenceSection}>
         <View style={styles.referenceHeading}>
-          <Text style={styles.sectionTitle}>Ảnh nhận diện</Text>
-          <Text style={styles.muted}>Tối đa 2 embedding</Text>
+          <RequiredLabel label="Ảnh nhận diện" required variant="section" />
+          <Text style={styles.muted}>Tối đa 2 ảnh</Text>
         </View>
         {referencesLoading ? <ActivityIndicator color={palette.primary} /> : null}
         {!referencesLoading && !references.length && role !== 'owner' ? (
@@ -1266,21 +1397,30 @@ function PriceScreen({
         ) : null}
         {references.length ? (
           <View style={styles.referenceGrid}>
-            {references.map((reference, index) => (
-              <View key={reference.id} style={styles.referenceCard}>
-                {reference.imageUrl ? (
-                  <Image source={{ uri: reference.imageUrl }} style={styles.referenceImage} />
-                ) : (
-                  <View style={styles.referenceImageBlank}>
-                    <Ionicons color={palette.inkSoft} name="image-outline" size={24} />
-                  </View>
-                )}
-                <Text numberOfLines={1} style={styles.referenceLabel}>
-                  {references.length === 1 ? 'Ảnh tham chiếu' : index === 0 ? 'Ảnh đầu tiên' : 'Confirm mới nhất'}
-                </Text>
-                <Text style={styles.referenceDate}>{new Date(reference.createdAt).toLocaleDateString('vi-VN')}</Text>
-              </View>
-            ))}
+            {references.map((reference, index) => {
+              const imageUri = index === 0 && supplementPreviewUri ? supplementPreviewUri : reference.imageUrl ?? undefined;
+              return (
+                <Pressable
+                  accessibilityLabel={`Chụp lại ảnh nhận diện ${index + 1}`}
+                  disabled={role !== 'owner'}
+                  key={reference.id}
+                  onPress={onCaptureSupplement}
+                  style={({ pressed }) => [styles.referenceCard, pressed && role === 'owner' && styles.pressed]}
+                >
+                  {imageUri ? (
+                    <Image source={{ uri: imageUri }} style={styles.referenceImage} />
+                  ) : (
+                    <View style={styles.referenceImageBlank}>
+                      <Ionicons color={palette.inkSoft} name="image-outline" size={24} />
+                    </View>
+                  )}
+                  <Text numberOfLines={1} style={styles.referenceLabel}>
+                    {index === 0 && supplementPreviewUri ? 'Ảnh mới' : references.length === 1 ? 'Ảnh tham chiếu' : index === 0 ? 'Ảnh đầu tiên' : 'Confirm mới nhất'}
+                  </Text>
+                  <Text style={styles.referenceDate}>{new Date(reference.createdAt).toLocaleDateString('vi-VN')}</Text>
+                </Pressable>
+              );
+            })}
           </View>
         ) : null}
         {!referencesLoading && !references.length && role === 'owner' ? (
@@ -1321,9 +1461,9 @@ function PriceScreen({
       {role === 'owner' ? (
         <>
           <View style={styles.priceEditor}>
-            <Field label="Tên sản phẩm" onChangeText={setName} value={name} />
-            <CategorySelect categories={categories} onChange={setCategory} value={category} />
-            <MoneyField label="Giá bán" onChangeText={setPrice} value={price} />
+            <Field focusScrollY={220} label="Tên sản phẩm" onChangeText={setName} required value={name} />
+            <CategorySelect categories={categories} focusScrollY={350} onChange={setCategory} required value={category} />
+            <MoneyField focusScrollY={290} label="Giá bán" onChangeText={setPrice} required value={price} />
           </View>
           <View style={styles.variantSection}>
             <View style={styles.variantHeader}>
@@ -1335,7 +1475,7 @@ function PriceScreen({
                   compact
                   icon="add"
                   label="Thêm"
-                  onPress={() => setVariantDrafts((current) => [...current, { label: '', price: '' }])}
+                  onPress={addVariantDraft}
                   tone="quiet"
                 />
               ) : null}
@@ -1348,32 +1488,18 @@ function PriceScreen({
                   <View style={styles.variantRemoveSlot} />
                 </View>
                 {variantDrafts.map((variant, index) => (
-                  <View key={variant.id ?? `detail-variant-${index}`} style={styles.variantTableRow}>
-                    <TextInput
-                      scrollEnabled={false}
-                      onChangeText={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
-                      placeholder="500ml"
-                      placeholderTextColor="#738191"
-                      style={[styles.variantTableInput, styles.variantRuleColumn]}
-                      value={variant.label}
-                    />
-                    <TextInput
-                      keyboardType="numeric"
-                      scrollEnabled={false}
-                      onChangeText={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
-                      placeholder="0"
-                      placeholderTextColor="#738191"
-                      style={[styles.variantTableInput, styles.variantPriceColumn, styles.variantPriceInput]}
-                      value={variant.price}
-                    />
-                    <Pressable
-                      accessibilityLabel={`Bỏ quy cách ${index + 1}`}
-                      onPress={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
-                      style={({ pressed }) => [styles.variantRemove, pressed && styles.pressed]}
-                    >
-                      <Ionicons color={palette.inkSoft} name="close" size={18} />
-                    </Pressable>
-                  </View>
+                  <VariantDraftRow
+                    focusBase={480}
+                    index={index}
+                    inputRef={(input) => {
+                      variantInputRefs.current[index] = input;
+                    }}
+                    key={variant.id ?? `detail-variant-${index}`}
+                    onLabel={(label) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item))}
+                    onPrice={(nextPrice) => setVariantDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: formatMoneyInput(nextPrice) } : item))}
+                    onRemove={() => setVariantDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
+                    variant={variant}
+                  />
                 ))}
               </View>
             ) : <Text style={styles.fieldHelper}>Chưa có giá theo quy cách.</Text>}
@@ -1432,6 +1558,7 @@ export default function App() {
   const [scan, setScan] = useState<ScanResponse>();
   const [scanPreviewUri, setScanPreviewUri] = useState<string>();
   const [createReferenceScans, setCreateReferenceScans] = useState<CreateReferenceScan[]>([]);
+  const [createReferenceReplaceIndex, setCreateReferenceReplaceIndex] = useState<number>();
   const [selectedProduct, setSelectedProduct] = useState<Product>();
   const [selectedScanId, setSelectedScanId] = useState<string>();
   const [supplementScanId, setSupplementScanId] = useState<string>();
@@ -1672,9 +1799,21 @@ export default function App() {
     ]);
   }
 
-  function addCreateReferenceScan(scanId: string, previewUri?: string) {
+  function addCreateReferenceScan(scanId: string, previewUri?: string, replaceIndex?: number) {
     setCreateReferenceScans((current) => {
-      const next = [...current.filter((item) => item.scanId !== scanId), { previewUri, scanId }];
+      if (replaceIndex !== undefined) {
+        const targetIndex = Math.min(Math.max(replaceIndex, 0), 1);
+        const next = [...current];
+        next[targetIndex] = { previewUri, scanId };
+        return next.filter(Boolean).slice(0, 2);
+      }
+
+      const existingIndex = current.findIndex((item) => item.scanId === scanId);
+      if (existingIndex >= 0) {
+        return current.map((item, index) => index === existingIndex ? { previewUri: previewUri ?? item.previewUri, scanId } : item);
+      }
+
+      const next = [...current, { previewUri, scanId }];
       return next.slice(-2);
     });
   }
@@ -1687,6 +1826,7 @@ export default function App() {
     try {
       const returnsToCreate = cameraPurpose === 'product-create';
       const returnsToSupplement = cameraPurpose === 'product-supplement';
+      const createReplaceIndex = createReferenceReplaceIndex;
       const response = await scanProduct(activeShopId, uri, returnsToCreate || returnsToSupplement ? 'reference' : 'lookup');
       setScan(response);
       getScanPreviewUri(response.scanId)
@@ -1695,7 +1835,7 @@ export default function App() {
             setSupplementPreviewUri(previewUri);
           } else if (returnsToCreate) {
             setScanPreviewUri(previewUri);
-            addCreateReferenceScan(response.scanId, previewUri);
+            addCreateReferenceScan(response.scanId, previewUri, createReplaceIndex);
           } else {
             setScanPreviewUri(previewUri);
           }
@@ -1705,13 +1845,14 @@ export default function App() {
             setSupplementPreviewUri(undefined);
           } else {
             if (returnsToCreate) {
-              addCreateReferenceScan(response.scanId);
+              addCreateReferenceScan(response.scanId, undefined, createReplaceIndex);
             }
             setScanPreviewUri(undefined);
           }
         });
       if (returnsToCreate) {
-        addCreateReferenceScan(response.scanId);
+        addCreateReferenceScan(response.scanId, undefined, createReplaceIndex);
+        setCreateReferenceReplaceIndex(undefined);
       }
       setCameraPurpose('lookup');
       if (returnsToSupplement) {
@@ -1732,7 +1873,8 @@ export default function App() {
     navigate('camera');
   }
 
-  function openCreatePhotoCamera() {
+  function openCreatePhotoCamera(replaceIndex?: number) {
+    setCreateReferenceReplaceIndex(replaceIndex);
     setCameraPurpose('product-create');
     navigate('camera');
   }
@@ -1774,6 +1916,7 @@ export default function App() {
     setScan(undefined);
     setScanPreviewUri(undefined);
     setCreateReferenceScans([]);
+    setCreateReferenceReplaceIndex(undefined);
     setSelectedProduct(undefined);
     setSelectedScanId(undefined);
     setSupplementScanId(undefined);
@@ -1824,45 +1967,14 @@ export default function App() {
     });
   }
 
-  async function createManualProduct(payload: {
+  async function createManualProduct(_payload: {
     category?: string;
     name: string;
     priceVariants?: PriceVariant[];
     sellingPrice: number;
   }) {
-    showLoading('Đang lưu sản phẩm...');
-    const { data: product, error } = await supabase.from('products').insert({
-      category: payload.category,
-      name: payload.name,
-      selling_price: payload.sellingPrice,
-      shop_id: activeShopId,
-    }).select('id, shop_id').single();
-
-    if (error || !product) {
-      setOperation(undefined);
-      Alert.alert('Không lưu được sản phẩm', error?.message ?? 'Không nhận được sản phẩm vừa tạo.');
-      return;
-    }
-
-    if (payload.priceVariants?.length) {
-      const { error: variantError } = await supabase.from('product_price_variants').insert(
-        payload.priceVariants.map((variant) => ({
-          label: variant.label,
-          product_id: product.id,
-          selling_price: variant.sellingPrice,
-          shop_id: product.shop_id,
-        })),
-      );
-      if (variantError) {
-        setOperation(undefined);
-        Alert.alert('Không lưu được giá theo quy cách', variantError.message);
-        return;
-      }
-    }
-
-    await loadProducts();
-    showSuccess('Đã lưu sản phẩm mới.');
-    goBack();
+    Alert.alert('Cần ảnh nhận diện', 'Chụp ít nhất 1 ảnh nhận diện sản phẩm trước khi lưu.');
+    return;
   }
 
   async function createScannedProduct(payload: {
@@ -1875,16 +1987,36 @@ export default function App() {
       return;
     }
     const referenceScanIds = createReferenceScans.map((reference) => reference.scanId);
-    if (referenceScanIds.length < 2) {
-      Alert.alert('Cần thêm ảnh nhận diện', 'Chụp đủ 2 ảnh sản phẩm trước khi lưu để hệ thống có dữ liệu so sánh tốt hơn.');
+    if (referenceScanIds.length < 1) {
+      Alert.alert('Cần thêm ảnh nhận diện', 'Chụp ít nhất 1 ảnh sản phẩm trước khi lưu.');
       return;
     }
     showLoading('Đang lưu sản phẩm và ảnh...');
     try {
-      await createProductFromScan(referenceScanIds[0], { ...payload, referenceScanIds });
+      const created = await createProductFromScan(referenceScanIds[0], { ...payload, referenceScanIds });
+      const createdCandidate: ScanCandidate = {
+        imageUrl: createReferenceScans[0]?.previewUri ?? scanPreviewUri ?? null,
+        name: payload.name,
+        price: payload.sellingPrice,
+        priceVariants: payload.priceVariants ?? [],
+        productId: created.productId,
+        similarity: 1,
+      };
+      setScan((current) => {
+        if (!current || current.scanId !== scan.scanId) {
+          return current;
+        }
+
+        return {
+          ...current,
+          matchLevel: 'high',
+          results: [createdCandidate, ...current.results.filter((candidate) => candidate.productId !== created.productId)],
+        };
+      });
       await loadProducts();
       setCreateReferenceScans([]);
-      showSuccess('Đã lưu sản phẩm mới và 2 ảnh nhận diện.');
+      setCreateReferenceReplaceIndex(undefined);
+      showSuccess(referenceScanIds.length > 1 ? 'Đã lưu sản phẩm mới và 2 ảnh nhận diện.' : 'Đã lưu sản phẩm mới và ảnh nhận diện.');
       goBack();
     } catch (error) {
       setOperation(undefined);
@@ -1983,22 +2115,11 @@ export default function App() {
               <StatusPill label={role === 'owner' ? 'Chủ tiệm' : 'Người bán phụ'} tone="neutral" />
               <ScreenLead
                 eyebrow="Quầy bán hàng"
-                subtitle="Quét để tra giá ngay, hoặc tìm lại sản phẩm đã lưu trong cửa hàng."
+                subtitle="Quét để tra giá ngay, hoặc tìm lại sản phẩm đã lưu."
                 title="Tra giá nhanh"
               />
-              <Button icon="camera-outline" label="Chụp sản phẩm" onPress={openLookupCamera} />
             </View>
             <View style={styles.quickActions}>
-              <Button
-                icon="search-outline"
-                label="Tìm sản phẩm"
-                onPress={() => {
-                  setScan(undefined);
-                  setProductPage(0);
-                  navigate('products');
-                }}
-                tone="quiet"
-              />
               {role === 'owner' ? (
                 <Button
                   icon="add-circle-outline"
@@ -2012,16 +2133,18 @@ export default function App() {
                   tone="quiet"
                 />
               ) : null}
-            </View>
-            <View style={styles.homeMetrics}>
-              <View style={styles.metric}>
-                <Text style={styles.metricValue}>{products.length}</Text>
-                <Text style={styles.metricLabel}>sản phẩm đã tải</Text>
-              </View>
-              <View style={styles.metric}>
-                <Text style={styles.metricValue}>{scan ? '1' : '0'}</Text>
-                <Text style={styles.metricLabel}>phiên quét gần đây</Text>
-              </View>
+              <Button
+                icon="search-outline"
+                label="Tìm sản phẩm"
+                onPress={() => {
+                  setScan(undefined);
+                  setSelectedScanId(undefined);
+                  setProductPage(0);
+                  navigate('products');
+                }}
+                tone="quiet"
+              />
+              <Button icon="camera-outline" label="Chụp sản phẩm" onPress={openLookupCamera} />
             </View>
           </View>
         ) : null}
@@ -2045,7 +2168,6 @@ export default function App() {
             onPage={setProductPage}
             onPrice={(product) => {
               setSelectedProduct(product);
-              setSelectedScanId(undefined);
               setSupplementScanId(undefined);
               setSupplementPreviewUri(undefined);
               navigate('price');
@@ -2074,87 +2196,59 @@ export default function App() {
         ) : null}
         {view === 'create' ? (
           <KeyboardSafeScrollView
-            footer={scan ? (
+            footer={(
               <View style={styles.footer}>
                 <View style={styles.footerButtonWide}>
                   <Button
-                    disabled={scannedProductFormBusy || createReferenceScans.length < 2}
+                    disabled={scannedProductFormBusy || createReferenceScans.length < 1}
                     icon="save-outline"
                     label="Lưu ảnh và sản phẩm"
                     onPress={() => scannedProductSaveRef.current?.()}
                   />
                 </View>
               </View>
-            ) : undefined}
+            )}
           >
             <ScreenLead
               eyebrow={scan ? 'Ảnh nhận diện' : 'Sản phẩm mới'}
-              subtitle={scan ? 'Chụp đủ 2 ảnh, đưa sản phẩm gần camera và giữ nhãn rõ.' : 'Lưu tên, giá và thông tin nhận diện dễ tìm.'}
+              subtitle="Chụp ít nhất 1 ảnh, đưa sản phẩm gần camera và giữ nhãn rõ."
               title={scan ? 'Tạo sản phẩm mới' : 'Thêm sản phẩm'}
             />
             <View style={styles.referenceSection}>
               <View style={styles.referenceHeading}>
-                <Text style={styles.sectionTitle}>Ảnh nhận diện</Text>
-                <Text style={styles.muted}>{scan ? `${createReferenceScans.length}/2 ảnh` : 'Tùy chọn'}</Text>
+                <RequiredLabel label="Ảnh nhận diện" required variant="section" />
+                <Text style={styles.muted}>{createReferenceScans.length}/2 ảnh</Text>
               </View>
-              {scan ? (
-                <View style={styles.referenceGrid}>
-                  {createReferenceScans.map((reference, index) => (
+              <View style={styles.referenceGrid}>
+                {[0, 1].map((index) => {
+                  const reference = createReferenceScans[index];
+                  return (
                     <Pressable
-                      accessibilityLabel={`Chụp lại ảnh ${index + 1}`}
-                      key={reference.scanId}
-                      onPress={openCreatePhotoCamera}
+                      accessibilityLabel={reference ? `Chụp lại ảnh ${index + 1}` : `Chụp ảnh ${index + 1}`}
+                      key={`create-reference-${index}`}
+                      onPress={() => openCreatePhotoCamera(index)}
                       style={({ pressed }) => [styles.referenceCard, pressed && styles.pressed]}
                     >
-                      {reference.previewUri ? (
+                      {reference?.previewUri ? (
                         <Image source={{ uri: reference.previewUri }} style={styles.referenceImage} />
                       ) : (
                         <View style={styles.referenceImageBlank}>
-                          <Ionicons color={palette.primaryDark} name="image-outline" size={24} />
+                          <Ionicons color={palette.primaryDark} name={reference ? 'image-outline' : 'camera-outline'} size={24} />
                         </View>
                       )}
                       <Text numberOfLines={1} style={styles.referenceLabel}>{`Ảnh ${index + 1}`}</Text>
                     </Pressable>
-                  ))}
-                  {createReferenceScans.length < 2 ? (
-                    <Pressable
-                      accessibilityLabel="Chụp thêm ảnh nhận diện"
-                      onPress={openCreatePhotoCamera}
-                      style={({ pressed }) => [styles.referenceCard, pressed && styles.pressed]}
-                    >
-                      <View style={styles.referenceImageBlank}>
-                        <Ionicons color={palette.primaryDark} name="camera-outline" size={24} />
-                      </View>
-                      <Text numberOfLines={1} style={styles.referenceLabel}>Ảnh {createReferenceScans.length + 1}</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              ) : (
-              <Pressable
-                accessibilityLabel="Chụp ảnh nhận diện sản phẩm"
-                onPress={openCreatePhotoCamera}
-                style={({ pressed }) => [styles.supplementPhotoTarget, pressed && styles.pressed]}
-              >
-                {scanPreviewUri ? (
-                  <Image source={{ uri: scanPreviewUri }} style={styles.supplementPhotoPreview} />
-                ) : (
-                  <View style={styles.supplementPhotoEmpty}>
-                    <Ionicons color={palette.primaryDark} name="camera-outline" size={34} />
-                  </View>
-                )}
-                <View style={styles.supplementCameraBadge}>
-                  <Ionicons color={palette.white} name="camera" size={16} />
-                </View>
-              </Pressable>
-              )}
+                  );
+                })}
+              </View>
             </View>
             <ProductForm
-              actionRef={scan ? scannedProductSaveRef : undefined}
-              actionLabel={scan ? 'Lưu ảnh và sản phẩm' : 'Lưu sản phẩm'}
+              actionRef={scannedProductSaveRef}
+              actionLabel="Lưu ảnh và sản phẩm"
               categories={categories}
-              onBusyChange={scan ? setScannedProductFormBusy : undefined}
+              onBusyChange={setScannedProductFormBusy}
               onSubmit={scan ? createScannedProduct : createManualProduct}
-              showAction={!scan}
+              showAction={false}
             />
           </KeyboardSafeScrollView>
         ) : null}
@@ -2162,10 +2256,12 @@ export default function App() {
           <ScanResults
             canCreate={role === 'owner'}
             onCreate={() => {
+              setCreateReferenceReplaceIndex(undefined);
               setCreateReferenceScans(scanPreviewUri ? [{ previewUri: scanPreviewUri, scanId: scan.scanId }] : [{ scanId: scan.scanId }]);
               navigate('create');
             }}
             onExisting={() => {
+              setSelectedScanId(scan.scanId);
               setProductPage(0);
               navigate('products');
             }}
@@ -2181,6 +2277,7 @@ export default function App() {
             onConfirmed={async () => {
               await loadProducts();
               promoteConfirmedCandidate(selectedProduct.id);
+              setSelectedScanId(undefined);
               goBack();
             }}
             onDelete={removeSelectedProduct}
@@ -2189,6 +2286,7 @@ export default function App() {
             onSuccess={showSuccess}
             onUpdated={async () => {
               await loadProducts();
+              setSelectedScanId(undefined);
               setSupplementScanId(undefined);
               setSupplementPreviewUri(undefined);
               replaceView('products');
@@ -2391,7 +2489,7 @@ const styles = StyleSheet.create({
   },
   inputMultiline: { minHeight: 96, paddingTop: 13, textAlignVertical: 'top' },
   keyboardArea: { flex: 1, minHeight: 0 },
-  keyboardPage: { paddingBottom: 110 },
+  keyboardPage: { paddingBottom: 180 },
   leadText: { color: palette.inkSoft, fontFamily: font.regular, fontSize: 14, lineHeight: 21 },
   listContent: { flexGrow: 1, paddingBottom: 24 },
   listVariantPrice: { color: palette.inkSoft, fontFamily: font.semiBold, fontSize: 11, lineHeight: 15 },
@@ -2520,6 +2618,9 @@ const styles = StyleSheet.create({
   },
   referenceLabel: { color: palette.ink, fontFamily: font.bold, fontSize: 13, lineHeight: 18 },
   referenceSection: { backgroundColor: palette.white, borderColor: palette.border, borderRadius: 8, borderWidth: 1, gap: 12, padding: 14 },
+  requiredLabelRow: { alignItems: 'baseline', flexDirection: 'row', gap: 4 },
+  requiredMark: { color: '#d11f1f', fontFamily: font.bold, fontSize: 14, lineHeight: 18 },
+  requiredMarkSection: { fontSize: 18, lineHeight: 22 },
   rolePill: {
     backgroundColor: '#e4edf8',
     borderRadius: 8,
@@ -2546,9 +2647,16 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, gap: 4 },
   rowLabels: { alignItems: 'flex-end', gap: 6, maxWidth: 128 },
   rowTitle: { color: palette.ink, fontFamily: font.bold, fontSize: 16, lineHeight: 21 },
-  scanResultActions: { flexDirection: 'row', gap: 8, paddingTop: 2 },
-  scanPreview: { alignSelf: 'center', aspectRatio: 1, borderRadius: 8, height: 288, maxWidth: 340, resizeMode: 'contain', width: '100%' },
-  scanSummary: { alignItems: 'center', gap: 10 },
+  scanCandidatePrice: { color: palette.accent, fontFamily: font.bold, fontSize: 16, lineHeight: 21 },
+  scanCandidateRow: { gap: 10, marginBottom: 8, minHeight: 70, padding: 8 },
+  scanCandidateText: { flex: 1, gap: 1, minWidth: 0 },
+  scanCandidateTitle: { color: palette.ink, fontFamily: font.bold, fontSize: 15, lineHeight: 20 },
+  scanMatchRank: { color: palette.primaryDark, fontFamily: font.bold, fontSize: 12, lineHeight: 16, maxWidth: 76, textAlign: 'right' },
+  scanResultActions: { flexDirection: 'row', gap: 8, paddingTop: 0 },
+  scanPreview: { alignSelf: 'center', aspectRatio: 1, borderRadius: 8, height: 198, maxWidth: 250, resizeMode: 'contain', width: '100%' },
+  scanSummary: { alignItems: 'center', gap: 8 },
+  scanThumb: { backgroundColor: palette.canvasStrong, borderRadius: 8, height: 48, resizeMode: 'cover', width: 48 },
+  scanThumbBlank: { backgroundColor: palette.canvasStrong, borderRadius: 8, height: 48, width: 48 },
   screenLead: { gap: 5 },
   searchBlock: { gap: 5 },
   searchInput: { color: palette.ink, flex: 1, fontFamily: font.medium, fontSize: 15, lineHeight: 20, minHeight: 42, paddingVertical: 0 },

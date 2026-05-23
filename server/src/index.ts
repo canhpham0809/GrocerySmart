@@ -286,6 +286,20 @@ async function storeReference(input: {
 
 app.get('/health', (_request, response) => response.json({ ok: true }));
 
+app.get('/warmup', async (_request, response, next) => {
+  try {
+    const startedAt = performance.now();
+    await warmVisualEmbeddingModel();
+    response.json({
+      model: VISUAL_MODEL_NAME,
+      ok: true,
+      warmupMs: Math.round(performance.now() - startedAt),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get('/api/products/:productId/references', async (request, response, next) => {
   try {
     const productId = z.string().uuid().parse(request.params.productId);
@@ -657,8 +671,8 @@ app.post('/api/scans/:scanId/products', async (request, response, next) => {
     const input = productCreateInput.parse(request.body);
     const user = await requireUser(request.headers.authorization);
     const referenceScanIds = [...new Set([scanId, ...(input.referenceScanIds ?? [])])].slice(0, 2);
-    if (referenceScanIds.length < 2) {
-      throw Object.assign(new Error('Cần chụp đủ 2 ảnh nhận diện trước khi tạo sản phẩm mới.'), { status: 400 });
+    if (referenceScanIds.length < 1) {
+      throw Object.assign(new Error('Cần chụp ít nhất 1 ảnh nhận diện trước khi tạo sản phẩm mới.'), { status: 400 });
     }
     const { data: scanBase, error: scanError } = await admin
       .from('scan_events')

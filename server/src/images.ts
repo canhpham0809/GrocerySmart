@@ -3,8 +3,8 @@ import sharp from 'sharp';
 export async function prepareScanImage(image: Buffer) {
   return sharp(image)
     .rotate()
-    .resize({ fit: 'inside', height: 960, width: 960, withoutEnlargement: true })
-    .jpeg({ mozjpeg: true, quality: 68 })
+    .resize({ fit: 'inside', height: 820, width: 820, withoutEnlargement: true })
+    .jpeg({ mozjpeg: true, quality: 64 })
     .toBuffer();
 }
 
@@ -24,8 +24,8 @@ export async function cropImage(image: Buffer, box: [number, number, number, num
 
   return sharp(image)
     .extract({ height, left, top, width })
-    .resize({ fit: 'inside', height: 1200, width: 1200, withoutEnlargement: true })
-    .jpeg({ mozjpeg: true, quality: 82 })
+    .resize({ fit: 'inside', height: 820, width: 820, withoutEnlargement: true })
+    .jpeg({ mozjpeg: true, quality: 78 })
     .toBuffer();
 }
 
@@ -42,8 +42,8 @@ export async function cropCenteredProduct(image: Buffer) {
 
   return sharp(image)
     .extract({ height, left, top, width })
-    .resize({ fit: 'inside', height: 900, width: 900, withoutEnlargement: true })
-    .jpeg({ mozjpeg: true, quality: 82 })
+    .resize({ fit: 'inside', height: 720, width: 720, withoutEnlargement: true })
+    .jpeg({ mozjpeg: true, quality: 78 })
     .toBuffer();
 }
 
@@ -52,19 +52,19 @@ async function placeItemOnWhiteCanvas(item: Buffer) {
     .resize({
       background: { alpha: 0, b: 255, g: 255, r: 255 },
       fit: 'contain',
-      height: 900,
-      width: 900,
+      height: 640,
+      width: 640,
       withoutEnlargement: false,
     })
     .extend({
       background: { alpha: 1, b: 255, g: 255, r: 255 },
-      bottom: 62,
-      left: 62,
-      right: 62,
-      top: 62,
+      bottom: 40,
+      left: 40,
+      right: 40,
+      top: 40,
     })
     .flatten({ background: { b: 255, g: 255, r: 255 } })
-    .jpeg({ mozjpeg: true, quality: 88 })
+    .jpeg({ mozjpeg: true, quality: 82 })
     .toBuffer();
 }
 

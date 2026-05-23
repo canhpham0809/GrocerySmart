@@ -73,7 +73,7 @@ async function optimizeWebScanBlob(blob: Blob) {
   let bitmap: ImageBitmap | undefined;
   try {
     bitmap = await createImageBitmap(blob);
-    const maxEdge = 1600;
+    const maxEdge = 1280;
     const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -85,7 +85,7 @@ async function optimizeWebScanBlob(blob: Blob) {
 
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return await new Promise<Blob>((resolve) => {
-      canvas.toBlob((nextBlob) => resolve(nextBlob ?? blob), 'image/jpeg', 0.9);
+      canvas.toBlob((nextBlob) => resolve(nextBlob ?? blob), 'image/jpeg', 0.72);
     });
   } catch {
     return blob;
@@ -137,7 +137,7 @@ export async function createProductFromScan(scanId: string, product: NewProductF
       'Content-Type': 'application/json',
     },
     method: 'POST',
-  });
+  }) as Promise<{ productId: string }>;
 }
 
 export async function getProductReferences(productId: string) {
