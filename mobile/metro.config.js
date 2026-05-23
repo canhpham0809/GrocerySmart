@@ -1,7 +1,20 @@
 const http = require('node:http');
+const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
 
-const config = getDefaultConfig(__dirname);
+const projectRoot = __dirname;
+console.log("METRO CONFIG PROJECT ROOT IS:", projectRoot);
+const workspaceRoot = path.resolve(projectRoot, '../');
+
+const config = getDefaultConfig(projectRoot);
+
+config.watchFolders = [workspaceRoot];
+config.resolver.nodeModulesPaths = [
+  path.resolve(projectRoot, 'node_modules'),
+  path.resolve(workspaceRoot, 'node_modules'),
+];
+config.resolver.disableHierarchicalLookup = true;
+
 const metroMiddleware = config.server.enhanceMiddleware;
 
 function proxyApiRequest(request, response) {

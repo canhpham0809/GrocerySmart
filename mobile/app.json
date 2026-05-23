@@ -18,6 +18,11 @@
       "supportsTablet": true
     },
     "android": {
+      "jsEngine": "hermes",
+      "package": "com.canhpham.grocerysmart",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
       "permissions": [
         "android.permission.CAMERA"
       ]
