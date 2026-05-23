@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+﻿import { supabase } from './supabase';
 import { Platform } from 'react-native';
 import type { NewProductFromScan, ProductReference, ProductUpdate, ScanResponse } from '../types';
 
@@ -94,9 +94,10 @@ async function optimizeWebScanBlob(blob: Blob) {
   }
 }
 
-export async function scanProduct(shopId: string, imageUri: string) {
+export async function scanProduct(shopId: string, imageUri: string, purpose: 'lookup' | 'reference' = 'lookup') {
   const payload = new FormData();
   payload.append('shopId', shopId);
+  payload.append('purpose', purpose);
 
   if (Platform.OS === 'web') {
     const image = await fetch(imageUri);

@@ -1,4 +1,4 @@
-import { CameraView, useCameraPermissions } from 'expo-camera';
+﻿import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Inter_400Regular,
@@ -33,6 +33,7 @@ import type { PriceVariant, Product, ProductCategory, ProductReference, ScanCand
 
 type ViewName = 'home' | 'camera' | 'products' | 'categories' | 'create' | 'scan-results' | 'price';
 type CameraPurpose = 'lookup' | 'product-create' | 'product-supplement';
+type CreateReferenceScan = { previewUri?: string; scanId: string };
 const productPageSize = 20;
 
 const palette = {
@@ -458,9 +459,11 @@ function ShopSetup({ onReady }: { onReady: () => Promise<void> }) {
 }
 
 function CameraScreen({
+  mode = 'lookup',
   onBack,
   onScan,
 }: {
+  mode?: 'lookup' | 'reference';
   onBack: () => void;
   onScan: (uri: string) => Promise<void>;
 }) {
@@ -555,15 +558,17 @@ function CameraScreen({
         {busy && capturedUri ? (
           <View style={styles.searchingPhoto}>
             <ActivityIndicator color="#fff" size="large" />
-            <Text style={styles.searchingTitle}>Đang tìm sản phẩm</Text>
-            <Text style={styles.searchingText}>Đối chiếu ảnh vừa chụp với dữ liệu cửa hàng</Text>
+            <Text style={styles.searchingTitle}>{mode === 'reference' ? 'Đang lưu ảnh' : 'Đang tìm sản phẩm'}</Text>
+            <Text style={styles.searchingText}>
+              {mode === 'reference' ? 'Tạo ảnh nhận diện cho sản phẩm mới' : 'Đối chiếu ảnh vừa chụp với dữ liệu cửa hàng'}
+            </Text>
             <ProgressBar progress={searchProgress} />
           </View>
         ) : null}
         {!capturedUri ? (
           <View style={styles.cameraHint}>
             <Text style={styles.cameraHintTitle}>Đặt sản phẩm ở giữa khung</Text>
-            <Text style={styles.cameraHintText}>Giữ nhãn rõ, đủ sáng và hạn chế nền rối.</Text>
+            <Text style={styles.cameraHintText}>Đưa sản phẩm gần camera, giữ nhãn rõ và chỉ để một sản phẩm trong khung.</Text>
           </View>
         ) : <View />}
         <View style={styles.cameraActions}>
@@ -1426,6 +1431,7 @@ export default function App() {
   const [categoryQuery, setCategoryQuery] = useState<string>();
   const [scan, setScan] = useState<ScanResponse>();
   const [scanPreviewUri, setScanPreviewUri] = useState<string>();
+  const [createReferenceScans, setCreateReferenceScans] = useState<CreateReferenceScan[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product>();
   const [selectedScanId, setSelectedScanId] = useState<string>();
   const [supplementScanId, setSupplementScanId] = useState<string>();
@@ -1666,25 +1672,47 @@ export default function App() {
     ]);
   }
 
+  function addCreateReferenceScan(scanId: string, previewUri?: string) {
+    setCreateReferenceScans((current) => {
+      const next = [...current.filter((item) => item.scanId !== scanId), { previewUri, scanId }];
+      return next.slice(-2);
+    });
+  }
+
   async function submitScan(uri: string) {
     if (!activeShopId) {
       return;
     }
 
     try {
-      const response = await scanProduct(activeShopId, uri);
       const returnsToCreate = cameraPurpose === 'product-create';
       const returnsToSupplement = cameraPurpose === 'product-supplement';
+      const response = await scanProduct(activeShopId, uri, returnsToCreate || returnsToSupplement ? 'reference' : 'lookup');
       setScan(response);
       getScanPreviewUri(response.scanId)
         .then((previewUri) => {
           if (returnsToSupplement) {
             setSupplementPreviewUri(previewUri);
+          } else if (returnsToCreate) {
+            setScanPreviewUri(previewUri);
+            addCreateReferenceScan(response.scanId, previewUri);
           } else {
             setScanPreviewUri(previewUri);
           }
         })
-        .catch(() => returnsToSupplement ? setSupplementPreviewUri(undefined) : setScanPreviewUri(undefined));
+        .catch(() => {
+          if (returnsToSupplement) {
+            setSupplementPreviewUri(undefined);
+          } else {
+            if (returnsToCreate) {
+              addCreateReferenceScan(response.scanId);
+            }
+            setScanPreviewUri(undefined);
+          }
+        });
+      if (returnsToCreate) {
+        addCreateReferenceScan(response.scanId);
+      }
       setCameraPurpose('lookup');
       if (returnsToSupplement) {
         setSupplementScanId(response.scanId);
@@ -1745,6 +1773,7 @@ export default function App() {
   function goHome() {
     setScan(undefined);
     setScanPreviewUri(undefined);
+    setCreateReferenceScans([]);
     setSelectedProduct(undefined);
     setSelectedScanId(undefined);
     setSupplementScanId(undefined);
@@ -1845,11 +1874,17 @@ export default function App() {
     if (!scan) {
       return;
     }
+    const referenceScanIds = createReferenceScans.map((reference) => reference.scanId);
+    if (referenceScanIds.length < 2) {
+      Alert.alert('Cần thêm ảnh nhận diện', 'Chụp đủ 2 ảnh sản phẩm trước khi lưu để hệ thống có dữ liệu so sánh tốt hơn.');
+      return;
+    }
     showLoading('Đang lưu sản phẩm và ảnh...');
     try {
-      await createProductFromScan(scan.scanId, payload);
+      await createProductFromScan(referenceScanIds[0], { ...payload, referenceScanIds });
       await loadProducts();
-      showSuccess('Đã lưu sản phẩm mới và ảnh nhận diện đầu tiên.');
+      setCreateReferenceScans([]);
+      showSuccess('Đã lưu sản phẩm mới và 2 ảnh nhận diện.');
       goBack();
     } catch (error) {
       setOperation(undefined);
@@ -1971,6 +2006,7 @@ export default function App() {
                   onPress={() => {
                     setScan(undefined);
                     setScanPreviewUri(undefined);
+                    setCreateReferenceScans([]);
                     navigate('create');
                   }}
                   tone="quiet"
@@ -1989,7 +2025,13 @@ export default function App() {
             </View>
           </View>
         ) : null}
-        {view === 'camera' ? <CameraScreen onBack={goBack} onScan={submitScan} /> : null}
+        {view === 'camera' ? (
+          <CameraScreen
+            mode={cameraPurpose === 'lookup' ? 'lookup' : 'reference'}
+            onBack={goBack}
+            onScan={submitScan}
+          />
+        ) : null}
         {view === 'products' ? (
           <ProductList
             categories={categories}
@@ -2036,7 +2078,7 @@ export default function App() {
               <View style={styles.footer}>
                 <View style={styles.footerButtonWide}>
                   <Button
-                    disabled={scannedProductFormBusy}
+                    disabled={scannedProductFormBusy || createReferenceScans.length < 2}
                     icon="save-outline"
                     label="Lưu ảnh và sản phẩm"
                     onPress={() => scannedProductSaveRef.current?.()}
@@ -2046,15 +2088,48 @@ export default function App() {
             ) : undefined}
           >
             <ScreenLead
-              eyebrow={scan ? 'Từ ảnh quét' : 'Sản phẩm mới'}
-              subtitle={scan ? 'Kiểm tra thông tin trước khi lưu ảnh vào sản phẩm mới.' : 'Lưu tên, giá và thông tin nhận diện dễ tìm.'}
-              title={scan ? 'Tạo sản phẩm từ ảnh' : 'Thêm sản phẩm'}
+              eyebrow={scan ? 'Ảnh nhận diện' : 'Sản phẩm mới'}
+              subtitle={scan ? 'Chụp đủ 2 ảnh, đưa sản phẩm gần camera và giữ nhãn rõ.' : 'Lưu tên, giá và thông tin nhận diện dễ tìm.'}
+              title={scan ? 'Tạo sản phẩm mới' : 'Thêm sản phẩm'}
             />
             <View style={styles.referenceSection}>
               <View style={styles.referenceHeading}>
                 <Text style={styles.sectionTitle}>Ảnh nhận diện</Text>
-                <Text style={styles.muted}>Ảnh đầu tiên</Text>
+                <Text style={styles.muted}>{scan ? `${createReferenceScans.length}/2 ảnh` : 'Tùy chọn'}</Text>
               </View>
+              {scan ? (
+                <View style={styles.referenceGrid}>
+                  {createReferenceScans.map((reference, index) => (
+                    <Pressable
+                      accessibilityLabel={`Chụp lại ảnh ${index + 1}`}
+                      key={reference.scanId}
+                      onPress={openCreatePhotoCamera}
+                      style={({ pressed }) => [styles.referenceCard, pressed && styles.pressed]}
+                    >
+                      {reference.previewUri ? (
+                        <Image source={{ uri: reference.previewUri }} style={styles.referenceImage} />
+                      ) : (
+                        <View style={styles.referenceImageBlank}>
+                          <Ionicons color={palette.primaryDark} name="image-outline" size={24} />
+                        </View>
+                      )}
+                      <Text numberOfLines={1} style={styles.referenceLabel}>{`Ảnh ${index + 1}`}</Text>
+                    </Pressable>
+                  ))}
+                  {createReferenceScans.length < 2 ? (
+                    <Pressable
+                      accessibilityLabel="Chụp thêm ảnh nhận diện"
+                      onPress={openCreatePhotoCamera}
+                      style={({ pressed }) => [styles.referenceCard, pressed && styles.pressed]}
+                    >
+                      <View style={styles.referenceImageBlank}>
+                        <Ionicons color={palette.primaryDark} name="camera-outline" size={24} />
+                      </View>
+                      <Text numberOfLines={1} style={styles.referenceLabel}>Ảnh {createReferenceScans.length + 1}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : (
               <Pressable
                 accessibilityLabel="Chụp ảnh nhận diện sản phẩm"
                 onPress={openCreatePhotoCamera}
@@ -2071,6 +2146,7 @@ export default function App() {
                   <Ionicons color={palette.white} name="camera" size={16} />
                 </View>
               </Pressable>
+              )}
             </View>
             <ProductForm
               actionRef={scan ? scannedProductSaveRef : undefined}
@@ -2085,7 +2161,10 @@ export default function App() {
         {view === 'scan-results' && scan ? (
           <ScanResults
             canCreate={role === 'owner'}
-            onCreate={() => navigate('create')}
+            onCreate={() => {
+              setCreateReferenceScans(scanPreviewUri ? [{ previewUri: scanPreviewUri, scanId: scan.scanId }] : [{ scanId: scan.scanId }]);
+              navigate('create');
+            }}
             onExisting={() => {
               setProductPage(0);
               navigate('products');

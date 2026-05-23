@@ -60,6 +60,7 @@ export type NewProductFromScan = {
   category?: string;
   name: string;
   priceVariants?: PriceVariant[];
+  referenceScanIds?: string[];
   sellingPrice: number;
 };
 
